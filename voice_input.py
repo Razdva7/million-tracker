@@ -2,6 +2,7 @@
 
 Только работа с текстом: ни микрофона, ни интерфейса, ни сети.
 """
+VERSION = "13.1"      # должна совпадать с APP_VERSION в app.py
 import datetime as dt
 import re
 
