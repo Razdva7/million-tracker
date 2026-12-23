@@ -487,7 +487,21 @@ def _mark_overlaps(shots):
                     break
 
 
-def sort_rows(shots, cats, rules, entries, owner):
+def _regular_clash(row, entries, regular):
+    """Платёж со скрина может задвоиться с регулярным, который приложение списывает само."""
+    month = str(row["d"])[:7]
+    for item in regular:
+        if not isinstance(item, dict) or item.get("c") != row["c"] or not row["d"]:
+            continue
+        auto = next((e for e in entries if e.get("c") == row["c"] and str(e.get("d"))[:7] == month and str(e.get("n", "")).startswith("авто")), None)
+        if auto:
+            return f"в этом месяце уже есть авто-платёж «{row['c']}» {float(auto['a']):g} ₽ — выбери «Не добавлять», если это он"
+        if str(item.get("last") or "") < month:
+            return f"регулярный платёж «{row['c']}» ещё спишется сам {item.get('day')}-го числа — не задвой его"
+    return ""
+
+
+def sort_rows(shots, cats, rules, entries, owner, regular=()):
     """Раскладывает строки: ask — решает человек, ready — можно добавлять, skip — не добавлять. Возвращает общий список."""
     shots = [[dict(row) for row in shot] for shot in shots]
     _mark_overlaps(shots)
@@ -533,6 +547,9 @@ def sort_rows(shots, cats, rules, entries, owner):
                     why.append("приход: доход или возврат?")
                 elif row["c"] is None:
                     why.append("не понял, какая статья")
+                clash = _regular_clash(row, entries, regular) if row["sign"] == "-" and row["c"] else ""
+                if clash:
+                    why.append(clash)
                 if row.get("repeat") == "maybe":
                     why.append("возможно, повтор с соседнего скрина")
                 place = "ask" if why else "ready"
