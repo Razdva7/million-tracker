@@ -1,4 +1,5 @@
 import copy
+import importlib
 import hashlib
 import json
 import re
@@ -19,7 +20,7 @@ import altair as alt
 import streamlit as st
 from streamlit import config as st_config
 
-APP_VERSION = "13.0"
+APP_VERSION = "13.1"
 
 # ========================= Настройки интерфейса =========================
 
@@ -1108,6 +1109,27 @@ def quick_expenses(limit=6):
 
 # ========================= Скрины банка =========================
 
+class OldModule(Exception):
+    """В репозитории или в памяти сервера лежит файл не той версии, что app.py."""
+
+
+def own_file(name):
+    """Подключает свой файл рядом с app.py и сверяет версию. После обновления на GitHub сервер может держать старый файл
+    в памяти — тогда перечитываем его с диска. Если старый и на диске — понятно говорим, какой файл заменить."""
+    try:
+        module = importlib.import_module(name)
+    except ImportError as error:
+        raise OldModule(f"Не хватает файла {error.name or name}.py: загрузи его в репозиторий рядом с app.py.") from error
+    if getattr(module, "VERSION", "") != APP_VERSION:
+        importlib.invalidate_caches()
+        module = importlib.reload(module)
+        log("module_reload", name=name, version=getattr(module, "VERSION", "старый"))
+    if getattr(module, "VERSION", "") != APP_VERSION:
+        raise OldModule(f"Файл {name}.py в репозитории старый: app.py версии {APP_VERSION}, а он — {getattr(module, 'VERSION', 'ещё более ранней')}. "
+                        f"Загрузи на GitHub новый {name}.py и подожди минуту.")
+    return module
+
+
 SHOT_INCOME = "Доп. доход"
 SHOT_CASHBACK = "Кешбек"
 SHOT_KIND = {SHOT_INCOME: "in", SHOT_CASHBACK: "cb"}
@@ -1125,7 +1147,7 @@ def shots_sig():
 
 def shots_sort():
     """Собирает строки заново с учётом всех ответов. Правки хранятся отдельно и поэтому не теряются."""
-    import bank_shots
+    bank_shots = own_file("bank_shots")
     box = st.session_state["shots"]
     box["sig"] = shots_sig()
     shots, box["now_totals"] = bank_shots.move_days(box["shots"], box["totals"], box["day"])
@@ -1150,7 +1172,7 @@ def shots_start(shots, totals, errors, day, owner, moved=False):
 
 
 def shots_read(files, shot_day):
-    import bank_shots
+    bank_shots = own_file("bank_shots")
     started, shots, totals, errors = time.time(), [], [], []
     bar = st.progress(0.0, text="Читаю скрины…")
     for index, file in enumerate(files):
@@ -1177,7 +1199,7 @@ def shots_read(files, shot_day):
 
 def shots_answer(token, numbers, category=None):
     """Ответ в карточке или в открытой строке: статья + то, что вписано в поля. category=None — взять нажатую кнопку статьи."""
-    import bank_shots
+    bank_shots = own_file("bank_shots")
     box, state = st.session_state["shots"], st.session_state
     name = lambda field: f"shot_{field}_{box['bid']}_{token}"
     picked = category or state.get(name("pick")) or state.get(name("more"))
@@ -1283,7 +1305,7 @@ def shots_from_group(token, numbers, key):
 
 def shots_apply(items):
     """Добавляет проверенные строки одной записью на диск, запоминает ответы и убранные строки."""
-    import bank_shots
+    bank_shots = own_file("bank_shots")
     box, ids = st.session_state["shots"], []
     for item in sorted(items, key=lambda value: value["d"]):
         made = add("exp", via=item.get("via", "shot"), d=item["d"], c=item["c"], a=round(float(item["a"]), 2), n=item["n"], t=SHOT_KIND.get(item["c"], "e"))
@@ -1385,7 +1407,7 @@ def shots_submit(rows, place):
 @st.fragment
 def shots_review():
     """Проверка перед добавлением. Фрагмент: нажатия не перерисовывают всё приложение, поэтому на телефоне быстро."""
-    import bank_shots
+    bank_shots = own_file("bank_shots")
     box = st.session_state.get("shots")
     if not box:
         return
@@ -1499,29 +1521,45 @@ VOICE_JS = """
 export default function ({ parentElement, setTriggerValue }) {
   const button = parentElement.querySelector("button"), live = parentElement.querySelector(".live"), hint = parentElement.querySelector(".hint");
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Speech) { button.disabled = true; hint.textContent = "Этот браузер не умеет распознавать речь. Нажми на поле ниже и надиктуй с клавиатуры телефона."; return; }
-  let ear = null, text = "", on = false;
-  const idle = () => { on = false; button.classList.remove("on"); button.setAttribute("aria-label", "Начать запись"); };
+  const HELP = " Нажми на поле ниже и надиктуй с клавиатуры: значок микрофона внизу клавиатуры.";
+  if (!Speech) { button.disabled = true; hint.textContent = "Этот браузер не умеет распознавать речь." + HELP; return; }
+  const WHY = {
+    "not-allowed": "Нет доступа к микрофону. На iPhone: Настройки → Приложения → Safari → Микрофон → Разрешить.",
+    "service-not-allowed": "Распознавание выключено. На iPhone включи Настройки → Основные → Клавиатура → Диктовка и открой сайт в Safari.",
+    "no-speech": "Ничего не услышал, попробуй ещё раз.", "audio-capture": "Микрофон занят или не найден.", "network": "Нет связи с сервисом распознавания.",
+  };
+  let ear = null, text = "", on = false, failed = false, guard = 0;
+  const finish = () => {
+    if (!on) return;
+    on = false; clearTimeout(guard); button.classList.remove("on"); button.setAttribute("aria-label", "Начать запись");
+    if (text) {
+      hint.textContent = "Разбираю…"; setTriggerValue("said", text);
+      setTimeout(() => { if (!on) { hint.textContent = "Нажми и говори"; live.textContent = ""; } }, 2500);
+    } else if (!failed) { hint.textContent = "Ничего не услышал." + HELP; }
+  };
+  const fail = (code) => {
+    if (code === "aborted" || (code === "no-speech" && text)) return;
+    failed = true; hint.textContent = (WHY[code] || "Не получилось записать (" + code + ").") + (code === "no-speech" ? "" : HELP); setTriggerValue("problem", code);
+  };
   button.onclick = () => {
-    if (on) { ear.stop(); return; }
-    ear = new Speech(); ear.lang = "ru-RU"; ear.continuous = true; ear.interimResults = true; text = ""; live.textContent = ""; hint.textContent = "Говори. Нажми ещё раз, когда закончишь.";
+    if (on) { hint.textContent = "Заканчиваю…"; try { ear.stop(); } catch (e) {} guard = setTimeout(finish, 1500); return; }   // Safari иногда не сообщает об окончании
+    ear = new Speech(); ear.lang = "ru-RU"; ear.continuous = true; ear.interimResults = true; text = ""; failed = false; live.textContent = "";
+    hint.textContent = "Говори. Нажми ещё раз, когда закончишь.";
     ear.onresult = (event) => {
       const parts = [];
-      for (const result of event.results) {
-        const piece = result[0].transcript.trim(), last = parts[parts.length - 1];
+      for (let i = 0; i < event.results.length; i++) {
+        const piece = event.results[i][0].transcript.trim(), last = parts[parts.length - 1];
         if (!piece) continue;
         if (last && piece.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = piece; else parts.push(piece);
       }
       text = parts.join(", "); live.textContent = text;
     };
-    ear.onerror = (event) => {
-      const why = { "not-allowed": "Нет доступа к микрофону: разреши его в настройках браузера.", "no-speech": "Ничего не услышал, попробуй ещё раз.", "network": "Нет связи с сервисом распознавания. Надиктуй в поле ниже." };
-      hint.textContent = why[event.error] || "Не получилось записать. Надиктуй в поле ниже.";
-    };
-    ear.onend = () => { const said = text; idle(); if (said) { hint.textContent = "Разбираю…"; setTimeout(() => { if (!on) { hint.textContent = "Нажми и говори"; live.textContent = ""; } }, 2500); setTriggerValue("said", said); } };
-    ear.start(); on = true; button.classList.add("on"); button.setAttribute("aria-label", "Закончить запись");
+    ear.onerror = (event) => fail(event.error || "unknown");
+    ear.onend = finish;
+    on = true; button.classList.add("on"); button.setAttribute("aria-label", "Закончить запись");
+    try { ear.start(); } catch (error) { fail(error.name || "start"); finish(); }
   };
-  return () => { if (ear) { ear.onend = null; ear.abort(); } };
+  return () => { on = false; clearTimeout(guard); if (ear) { ear.onend = null; try { ear.abort(); } catch (e) {} } };
 }
 """
 VOICE_HTML = """<div class="mic"><button type="button" aria-label="Начать запись"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button><div class="hint">Нажми и говори</div><div class="live"></div></div>"""
@@ -1539,7 +1577,7 @@ def voice_mic():
 
 def voice_take(text):
     """Разбирает фразу и кладёт записи на экран проверки: в новую проверку или в уже начатую."""
-    import voice_input
+    voice_input = own_file("voice_input")
     entries = voice_input.parse(text, list(D["cats"]), today)
     st.session_state["voice_said"] = text
     log("voice_parsed", entries=len(entries), no_category=sum(e["c"] is None for e in entries), chars=len(text))
@@ -1566,16 +1604,20 @@ def voice_typed():
 
 def voice_page():
     try:
-        import bank_shots, voice_input  # noqa
-    except ImportError as error:
-        st.error(f"В репозитории не хватает файла {error.name}.py: положи его рядом с app.py.")
+        own_file("bank_shots"), own_file("voice_input")
+    except OldModule as error:
+        st.error(str(error))
         return
     shots_finish()
     try:
-        said = voice_mic()(key="voice_mic", on_said_change=lambda: None).said
+        heard = voice_mic()(key="voice_mic", on_said_change=lambda: None, on_problem_change=lambda: None)
+        said = heard.said
+        if heard.problem:
+            log("voice_problem", code=str(heard.problem)[:60])
     except Exception as error:                               # старый Streamlit без таких компонентов: остаётся поле ввода
-        log("voice_mic_error", error=str(error)[:120])
+        log("voice_mic_error", error=str(error)[:120], streamlit=st.__version__)
         said = None
+        st.info(f"Кнопка микрофона не загрузилась (Streamlit {st.__version__}). Обнови requirements.txt на GitHub и нажми Reboot. Пока надиктуй в поле с клавиатуры телефона.")
     if said:
         voice_take(said)
     st.text_area("Или напиши", key="voice_text", placeholder="Вчера продукты тысяча двести, такси 300, сегодня кофе 80", height=80, label_visibility="collapsed")
@@ -1597,10 +1639,9 @@ def voice_page():
 
 def shots_page():
     try:
-        import bank_shots
-        missing = bank_shots.ready()
-    except ImportError:
-        missing = "В репозитории нет файла bank_shots.py: положи его рядом с app.py."
+        missing = own_file("bank_shots").ready()
+    except OldModule as error:
+        missing = str(error)
     if missing:
         st.error(missing)
         return
@@ -2642,7 +2683,7 @@ def run_ui():
             else:
                 st.error("Не удалось записать логи (они остаются в сессии).")
         log_col2.download_button("Лог этого сеанса", json.dumps(session_events, ensure_ascii=False, indent=2), "session-log.json", mime="application/json", key="download_session_log")
-        st.caption(f"Событий в этом сеансе: {len(session_events)}")
+        st.caption(f"Событий в этом сеансе: {len(session_events)} · версия приложения {APP_VERSION} · Streamlit {st.__version__}")
         if st.button("Собрать все логи в один файл", key="collect_logs"):
             try:
                 collected = []
