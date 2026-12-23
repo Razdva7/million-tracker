@@ -5,27 +5,29 @@ import re
 import os
 import time
 import uuid
+import zlib
 import random
 import calendar
 import traceback
 import datetime as dt
 from collections.abc import Mapping
+from zoneinfo import ZoneInfo
 
 import requests
 import pandas as pd
 import altair as alt
 import streamlit as st
 
-APP_VERSION = "12.0"
+APP_VERSION = "12.1"
 
 # ========================= Настройки интерфейса =========================
 
 st.set_page_config(page_title="Путь к миллиону", page_icon="💰")
 st.html(
-    "<style>.block-container{padding:.7rem .8rem 3rem;max-width:780px}"
+    "<style>.block-container{padding:1.9rem .8rem 3rem;max-width:780px}"
     "h1,h2,h3{margin:0;padding:.25rem 0}"
     "[data-testid=stMetricValue]{font-size:1.25rem}[data-testid=stMetricLabel]{font-size:.8rem}"
-    "[data-testid=stHeader]{height:1.8rem}div[data-testid=stVerticalBlock]{gap:.55rem}"
+    "[data-testid=stHeader]{height:1.8rem;min-height:1.8rem}div[data-testid=stVerticalBlock]{gap:.55rem}"
     ".stButton button{border-radius:14px}</style>"
 )
 
@@ -131,6 +133,24 @@ if password and not st.session_state.get("ok"):
 # ========================= Хранилище: Яндекс.Диск или LOCAL_DEV =========================
 
 LOCAL = os.environ.get("LOCAL_DEV")
+
+
+def local_now():
+    """Текущее время у пользователя. Сервер Streamlit живёт по UTC: без этого ночью «сегодня» было бы вчерашним днём."""
+    if LOCAL:
+        return dt.datetime.now()
+    for zone in (getattr(st.context, "timezone", None), "Europe/Moscow"):
+        try:
+            return dt.datetime.now(ZoneInfo(zone)).replace(tzinfo=None)
+        except Exception:
+            continue
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3)).replace(tzinfo=None)
+
+
+def local_today():
+    return local_now().date()
+
+
 YANDEX_API = "https://cloud-api.yandex.net/v1/disk"
 
 
@@ -271,7 +291,7 @@ def slist(folder="backups"):
 
 def log(event, **info):
     """Копит события сессии. Пароли и токены в логи не попадают."""
-    entry = {"ts": dt.datetime.now().isoformat(timespec="seconds"), "e": event, **info}
+    entry = {"ts": local_now().isoformat(timespec="seconds"), "e": event, **info}
     events = st.session_state.setdefault("log_all", [])
     events.append(entry)
     del events[:-2000]
@@ -284,7 +304,7 @@ def flush_logs():
         return True
     try:
         sid = st.session_state.setdefault("sid", uuid.uuid4().hex[:8])
-        started = st.session_state.setdefault("sid_date", str(dt.date.today()))
+        started = st.session_state.setdefault("sid_date", str(local_today()))
         sput(
             f"logs/{started}_{sid}.json",
             {"app": APP_VERSION, "sid": sid, "date": started, "events": st.session_state.get("log_all", [])},
@@ -341,7 +361,7 @@ def migrate(data):
     cfg_local = result["cfg"] if isinstance(result["cfg"], dict) else {}
     result["cfg"] = cfg_local
 
-    today_date = dt.date.today()
+    today_date = local_today()
     cfg_local.setdefault("goal", 1_000_000)
     cfg_local.setdefault("income", 149_600)
     cfg_local.setdefault("cap", 90_000)
@@ -375,7 +395,7 @@ def migrate(data):
 
 def _merge_lists(base, local, remote):
     """Трёхстороннее слияние списков записей по id: что я не менял — беру из облака, что менял — оставляю моё."""
-    key = lambda item: str(item.get("id"))
+    key = lambda item: (str(item.get("k")) if "e" in item else "", str(item.get("id")))    # в корзине номер траты и накопления может совпасть
     base_map = {key(x): x for x in (base or []) if isinstance(x, dict)}
     local_map = {key(x): x for x in local if isinstance(x, dict)}
     remote_map = {key(x): x for x in remote if isinstance(x, dict)}
@@ -424,16 +444,20 @@ def merge(local_data, remote_data, base_data=None):
     trashed = {}
     for item in local_data["trash"] + remote_data["trash"]:
         if isinstance(item, dict) and "id" in item:
-            trashed[str(item["id"])] = (str(item.get("e", {}).get("d")), item.get("e", {}).get("a"))
+            trashed[(item.get("k"), str(item["id"]))] = (str(item.get("e", {}).get("d")), item.get("e", {}).get("a"))
 
     for key in ("exp", "sav"):
         if base_data is not None:
             merged = _merge_lists(get_base(key), local_data[key], remote_data[key])
+            # автоплатёж, который на другом устройстве уже списан и удалён, не появляется снова
+            gone = lambda data: {str(x.get("id")) for x in data["trash"] if isinstance(x, dict) and x.get("k") == key}
+            dropped = gone(remote_data) - gone(base_data) - {str(x.get("id")) for x in base_data[key]}
+            merged = [entry for entry in merged if str(entry.get("id")) not in dropped]
         else:
             combined = {str(entry.get("id")): entry for entry in local_data[key]}
             for entry in remote_data[key]:
                 entry_id = str(entry.get("id"))
-                if entry_id not in combined and trashed.get(entry_id) != (str(entry.get("d")), entry.get("a")):
+                if entry_id not in combined and trashed.get((key, entry_id)) != (str(entry.get("d")), entry.get("a")):
                     combined[entry_id] = entry
             merged = list(combined.values())
         out[key] = sorted(merged, key=lambda entry: (str(entry.get("d", "")), int(entry.get("id", 0))))
@@ -447,7 +471,7 @@ def merge(local_data, remote_data, base_data=None):
         trash_by_id = {}
         for item in remote_data["trash"] + local_data["trash"]:
             if isinstance(item, dict) and "id" in item:
-                trash_by_id[str(item["id"])] = item
+                trash_by_id[(item.get("k"), str(item["id"]))] = item
         out["trash"] = list(trash_by_id.values())[-500:]
         for key in ("inc", "cats", "bud", "style", "rules", "cfg"):
             out[key] = {**remote_data[key], **local_data[key]}
@@ -461,7 +485,7 @@ def merge(local_data, remote_data, base_data=None):
 if "D" not in st.session_state:
     load_started = time.time()
     st.session_state["sid"] = uuid.uuid4().hex[:8]
-    st.session_state["sid_date"] = str(dt.date.today())
+    st.session_state["sid_date"] = str(local_today())
     log("session_start", app=APP_VERSION, streamlit=st.__version__, storage="local" if LOCAL else "yandex")
 
     if not (LOCAL or yandex_token()):
@@ -529,12 +553,12 @@ def save():
             st.info("Данные изменились на другом устройстве — записи объединены.")
 
         if remote:
-            backup_name = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
+            backup_name = local_now().strftime("%Y%m%d_%H%M%S_%f") + ".json"
             sput("backups/" + backup_name, remote)
 
         current["rev"] = (remote or {}).get("rev", 0) + 1
         current["_w"] = {"v": APP_VERSION, "sid": st.session_state.get("sid", ""), "rev": current["rev"],
-                         "ts": dt.datetime.now().isoformat(timespec="seconds")}
+                         "ts": local_now().isoformat(timespec="seconds")}
         sput("data.json", current)
         st.session_state.base = current["rev"]
         st.session_state["snap"] = copy.deepcopy(current)
@@ -561,12 +585,12 @@ def commit():
     st.stop()
 
 
-def add(kind, via="manual", **values):
-    new_entry = {"id": uid(), **values}
+def add(kind, via="manual", entry_id=None, **values):
+    new_entry = {"id": entry_id or uid(), **values}
     D[kind].append(new_entry)
     D[kind].sort(key=lambda item: (str(item.get("d", "")), int(item.get("id", 0))))
     try:
-        days_back = (dt.date.today() - dt.date.fromisoformat(str(values.get("d")))).days
+        days_back = (local_today() - dt.date.fromisoformat(str(values.get("d")))).days
     except ValueError:
         days_back = None
     log("entry_add", kind=kind, type=values.get("t") or values.get("k"), cat=values.get("c"),
@@ -579,7 +603,7 @@ def trash(kind, entry):
         D[kind].remove(entry)
         D["trash"].append({
             "id": entry["id"], "k": kind, "e": entry,
-            "ts": dt.datetime.now().isoformat(timespec="seconds"),
+            "ts": local_now().isoformat(timespec="seconds"),
         })
         D["trash"] = D["trash"][-500:]
         log("entry_delete", kind=kind, cat=entry.get("c"), amount=entry.get("a"))
@@ -587,7 +611,7 @@ def trash(kind, entry):
 
 # ========================= Подготовка данных и расчёты =========================
 
-today = dt.date.today()
+today = local_today()
 one_day = dt.timedelta(days=1)
 current_month = today.strftime("%Y-%m")
 
@@ -649,8 +673,10 @@ def apply_recurring_payments():
                     and abs(safe_float(entry.get("a")) - amount) < 0.001
                     for entry in D["exp"]
                 )
-                if not duplicate:
-                    add("exp", via="recurring", d=str(payment_date), c=recurring["c"], a=amount, n=note, t="e")
+                # номер зависит только от платежа и месяца: два устройства создают одну и ту же запись, а не две
+                auto_id = 4 * 10**15 + zlib.crc32(str(recurring.get("id")).encode()) % 10**8 * 10**6 + year * 100 + month
+                if not duplicate and auto_id not in {entry["id"] for entry in D["exp"]}:
+                    add("exp", via="recurring", entry_id=auto_id, d=str(payment_date), c=recurring["c"], a=amount, n=note, t="e")
 
                 recurring["last"] = f"{year}-{month:02d}"
                 changed = True
@@ -979,13 +1005,19 @@ SHOT_INCOME = "Доп. доход"
 short_day = lambda day: f"{day[8:10]}.{day[5:7]}"
 
 
+def shots_sig():
+    """Если между чтением и проверкой поменялись статьи или записи, списки надо собрать заново."""
+    return sorted(D["cats"]), [entry["id"] for entry in D["exp"]]
+
+
 def shots_sort():
     """Раскладывает прочитанные строки по спискам; номер партии в ключах сбрасывает старые правки таблиц."""
     import bank_shots
     box = st.session_state["shots"]
     owner = st.session_state.get("shots_owner", box["owner"]).strip()
     box["owner"] = owner
-    box["rows"] = bank_shots.sort_rows(box["shots"], list(D["cats"]), {**D["rules"], **box["picked"]}, D["exp"], owner)
+    box["sig"] = shots_sig()
+    box["rows"] = bank_shots.sort_rows(box["shots"], list(D["cats"]), {**D["rules"], **box["picked"]}, D["exp"], owner, D["rec"])
     box["gen"] = st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
 
 
@@ -1198,6 +1230,8 @@ def shots_page():
             st.session_state.pop("shots_done", None)
             commit()
     if "shots" in st.session_state:
+        if st.session_state["shots"]["sig"] != shots_sig():
+            shots_sort()
         shots_review()
         return
     st.caption("Сделай скрины истории операций в приложении банка (можно из разных банков и за несколько дней) и выбери их все сразу. Перед добавлением покажу список для проверки. Сами картинки нигде не сохраняются.")
@@ -1326,6 +1360,8 @@ def run_ui():
                     icon, _, _ = style_of(item.get("c"))
                     st.write(f"{icon} {item.get('c')} — {money(item.get('a'))} (до {int(item.get('day', 1))}-го числа)")
                 st.caption("Список меняется в разделе «Группы» → «Регулярные платежи».")
+        elif mandatory_rec:
+            st.caption("✔ Все обязательные регулярные платежи этого месяца уже списаны.")
         else:
             st.caption("Добавь ипотеку, связь и подписки в «Группы» → «Регулярные платежи» — они будут вычитаться из остатка с 1-го числа.")
 
@@ -1365,7 +1401,7 @@ def run_ui():
             else:
                 label = f"{style_of(entry.get('c'))[0]} {entry.get('c', 'Запись')}"
             sign = "+" if entry.get("t") in ("cb", "in") else ""
-            left.write(f"{str(entry.get('d', ''))[5:]} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
+            left.write(f"{short_day(str(entry.get('d', '')))} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
             if right.button("✕", key=f"delete_exp_{entry['id']}"):
                 trash("exp", entry)
                 commit()
@@ -1573,7 +1609,6 @@ def run_ui():
         previous_month = prev_start.strftime("%Y-%m")
 
         current_expenses = E[E["m"] == selected]
-        previous_expenses = E[E["m"] == previous_month]
         previous_same = E[(E["d"] >= prev_start) & (E["d"] <= prev_cut)]
 
         spent = float(current_expenses["a"].sum())
@@ -1810,7 +1845,7 @@ def run_ui():
             left, right = st.columns([6, 1])
             label = operation_labels.get(entry.get("k"), entry.get("k", "Операция"))
             sign = "−" if entry.get("k") == "wd" else "+"
-            left.write(f"{str(entry.get('d', ''))[5:]} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
+            left.write(f"{short_day(str(entry.get('d', '')))} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
             if right.button("✕", key=f"delete_saving_{entry['id']}"):
                 trash("sav", entry)
                 commit()
@@ -1856,14 +1891,13 @@ def run_ui():
 
         if st.button("Сохранить изменения", type="primary", key="save_history"):
             by_id = {str(entry["id"]): entry for entry in D["exp"]}
-            invalid, changed_rows, deleted_rows = False, 0, 0
+            invalid, changed_rows, to_delete, to_change = False, 0, [], []
             for row_id, row in edited_history.iterrows():
                 entry = by_id.get(str(row_id))
                 if entry is None:
                     continue
                 if row["Удалить"]:
-                    trash("exp", entry)
-                    deleted_rows += 1
+                    to_delete.append(entry)
                     continue
                 try:
                     amount = float(row["a"])
@@ -1873,7 +1907,7 @@ def run_ui():
                         raise ValueError("Сумма должна быть положительной, категория — заполненной.")
                 except Exception as error:
                     log("validation_error", where="history", error=str(error)[:120])
-                    st.error(f"Проверь запись {row_id}: {error}")
+                    st.error(f"Проверь запись {entry['d']} · {entry['c']} · {money(entry['a'])}: сумма должна быть больше нуля, дата и категория — заполнены. Пока ничего не изменено.")
                     invalid = True
                     break
                 new_values = dict(
@@ -1882,10 +1916,14 @@ def run_ui():
                 )
                 # меняем только то, что реально поменялось (сравнение по id, а не по позиции строки)
                 if any(entry.get(k) != v for k, v in new_values.items() if k != "t") or entry.get("t") != new_values["t"]:
-                    log("history_edit", old=entry.get("a"), new=amount)
-                    entry.update(new_values)
-                    changed_rows += 1
+                    to_change.append((entry, new_values))
             if not invalid:
+                for entry in to_delete:
+                    trash("exp", entry)
+                for entry, new_values in to_change:
+                    log("history_edit", old=entry.get("a"), new=new_values["a"])
+                    entry.update(new_values)
+                changed_rows, deleted_rows = len(to_change), len(to_delete)
                 D["exp"].sort(key=lambda item: (item["d"], item["id"]))
                 st.session_state["history_gen"] = st.session_state.get("history_gen", 0) + 1
                 log("history_saved", changed=changed_rows, deleted=deleted_rows)
@@ -1907,7 +1945,7 @@ def run_ui():
         editing = st.session_state.get("edit_cat")
         group_tiles = []
         for group in groups_order:
-            st.caption(group + (" · обязательные" if group == MANDATORY else ""))
+            st.caption(group)
             with st.container(horizontal=True):
                 for category in [c for c in D["cats"] if D["cats"][c] == group]:
                     key = f"grp_{cat_ids[category]}"
@@ -2097,7 +2135,7 @@ def run_ui():
                 left, right = st.columns([6, 1])
                 entry = item.get("e", {})
                 left.write(f"{entry.get('d', '')} · {entry.get('c') or entry.get('k', 'Запись')} · {money(entry.get('a', 0))} (удалено {item.get('ts', '')[:16]})")
-                if right.button("↩", key=f"restore_{item.get('id')}"):
+                if right.button("↩", key=f"restore_{item.get('k')}_{item.get('id')}"):
                     kind = item.get("k")
                     if kind in ("exp", "sav"):
                         D["trash"].remove(item)
@@ -2144,18 +2182,18 @@ def run_ui():
                     try:
                         remote_now = sget("data.json")
                         st.session_state.base = (remote_now or {}).get("rev", 0)
-                        st.session_state.D = migrate(preview)
-                        st.session_state["snap"] = copy.deepcopy(st.session_state.D)
+                        st.session_state.D = migrate(copy.deepcopy(preview))
+                        st.session_state["snap"] = migrate(copy.deepcopy(remote_now)) if remote_now else copy.deepcopy(st.session_state.D)
                         log("backup_restore", mode="all")
                         commit()
                     except Exception as error:
                         st.error(f"Не удалось восстановить копию: {error}")
                 if restore_groups_col.button("Только группы и бюджеты", key="restore_backup_groups"):
-                    D["cats"], D["bud"], D["rec"], D["style"] = preview["cats"], preview["bud"], preview["rec"], preview["style"]
+                    D["cats"], D["bud"], D["rec"], D["style"] = (copy.deepcopy(preview[name]) for name in ("cats", "bud", "rec", "style"))
                     log("backup_restore", mode="groups")
                     commit()
                 if restore_records_col.button("Только траты и накопления", key="restore_backup_records"):
-                    D["exp"], D["sav"], D["inc"] = preview["exp"], preview["sav"], preview["inc"]
+                    D["exp"], D["sav"], D["inc"] = (copy.deepcopy(preview[name]) for name in ("exp", "sav", "inc"))
                     log("backup_restore", mode="records")
                     commit()
         else:
