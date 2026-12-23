@@ -17,21 +17,106 @@ import requests
 import pandas as pd
 import altair as alt
 import streamlit as st
+from streamlit import config as st_config
 
-APP_VERSION = "12.1"
+APP_VERSION = "13.0"
 
 # ========================= Настройки интерфейса =========================
 
 st.set_page_config(page_title="Путь к миллиону", page_icon="💰")
-st.html(
-    "<style>.block-container{padding:1.9rem .8rem 3rem;max-width:780px}"
-    "h1,h2,h3{margin:0;padding:.25rem 0}"
-    "[data-testid=stMetricValue]{font-size:1.25rem}[data-testid=stMetricLabel]{font-size:.8rem}"
-    "[data-testid=stHeader]{height:1.8rem;min-height:1.8rem}div[data-testid=stVerticalBlock]{gap:.55rem}"
-    ".stButton button{border-radius:14px}</style>"
-)
+# Тема: системный шрифт, спокойный фон, один акцентный цвет. Светлая и тёмная переключаются вслед за устройством.
+THEME = {
+    "theme.font": '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif',
+    "theme.baseRadius": "12px", "theme.showWidgetBorder": False,
+    "theme.light.primaryColor": "#007aff", "theme.light.backgroundColor": "#f2f2f7", "theme.light.secondaryBackgroundColor": "#e5e5ea",
+    "theme.light.textColor": "#1c1c1e", "theme.light.borderColor": "#e3e3e8",
+    "theme.dark.primaryColor": "#0a84ff", "theme.dark.backgroundColor": "#000000", "theme.dark.secondaryBackgroundColor": "#2c2c2e",
+    "theme.dark.textColor": "#f5f5f7", "theme.dark.borderColor": "#38383a",
+}
+for option, value in THEME.items():
+    try:
+        if st_config.get_option(option) != value:
+            st_config.set_option(option, value)
+    except Exception:                                        # в другой версии Streamlit такой настройки может не быть
+        pass
 
-GREEN, RED, BLUE = "#10b981", "#ef4444", "#3b82f6"
+try:
+    DARK = st.context.theme.type == "dark"
+except Exception:
+    DARK = False
+PAGE_BG, CARD, FILL, INK, SOFT, LINE, TINT = (
+    ("#000000", "#1c1c1e", "#2c2c2e", "#f5f5f7", "#98989f", "#38383a", "#0a84ff") if DARK
+    else ("#f2f2f7", "#ffffff", "#e5e5ea", "#1c1c1e", "#6e6e73", "#e3e3e8", "#007aff")
+)
+STYLE = """
+.block-container{padding:2.1rem 1rem 4rem;max-width:720px}
+[data-testid=stHeader]{height:1.8rem;min-height:1.8rem;background:PAGE}
+[data-testid=stVerticalBlock]{gap:.7rem}
+.stApp h2{font-size:2rem;font-weight:700;letter-spacing:-.02em;padding:.4rem 0 1rem;line-height:1.2}
+.stApp h4{font-size:1.25rem;font-weight:700;letter-spacing:-.01em;padding:1rem 0 1rem;line-height:1.25}
+.stApp h5{font-size:.95rem;font-weight:600;color:SOFT;padding:.8rem 0 1rem;line-height:1.25}
+[data-testid=stCaptionContainer],[data-testid=stCaptionContainer] p{color:SOFT;font-size:.85rem;line-height:1.35;opacity:1}
+
+.st-key-nav{position:sticky;top:1.8rem;z-index:99;background:PAGE;margin:0 -1rem;padding:.15rem .5rem .35rem;width:calc(100% + 2rem)!important;max-width:none!important;flex-shrink:0;border-bottom:1px solid LINE}
+.st-key-nav [role=radiogroup]{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:0;width:100%}
+.st-key-nav button{border:0!important;background:none!important;color:SOFT!important;padding:.25rem 0!important;min-height:3rem;width:100%;border-radius:10px}
+.st-key-nav button [data-testid=stMarkdownContainer] p{display:flex;flex-direction:column;align-items:center;gap:1px;font-size:.59rem;letter-spacing:-.015em;font-weight:500;line-height:1.2;white-space:nowrap;color:inherit}
+.st-key-nav>div,.st-key-nav [data-testid=stPills],.st-key-nav [data-testid=stPills]>div{width:100%!important;max-width:none!important}
+.st-key-nav button div,.st-key-nav button span{overflow:visible}
+.st-key-nav button span:has(>span>[data-testid=stIconMaterial]){flex-direction:column;gap:1px}
+.st-key-nav button [data-testid=stIconMaterial]{font-size:1.5rem;line-height:1.1;color:inherit}
+.st-key-nav button[aria-checked=true]{color:TINT!important}
+
+.st-key-add_mode [role=radiogroup]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;background:FILL;border-radius:11px;padding:2px;width:100%}
+.st-key-add_mode,.st-key-add_mode>div,.st-key-add_mode [data-testid=stPills]>div{width:100%!important;max-width:none!important}
+.st-key-add_mode button{border:0!important;background:none!important;color:INK!important;border-radius:9px!important;min-height:2.1rem;width:100%}
+.st-key-add_mode button[aria-checked=true]{background:PICK!important;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.st-key-entry_kind [role=radiogroup]{gap:.4rem}
+.st-key-entry_kind [role=radiogroup] label{background:CARD;border-radius:999px;padding:.4rem .85rem;margin:0}
+.st-key-entry_kind [data-testid=stRadioOption]>div>div:not([data-testid=stMarkdownContainer]){display:none}
+.st-key-entry_kind [role=radiogroup] label:has(input:checked){background:TINT}
+.st-key-entry_kind [role=radiogroup] label:has(input:checked) p{color:#fff}
+
+.stButton button,.stDownloadButton button,.stFormSubmitButton button,[data-testid=stFileUploader] button{border:0;border-radius:12px;font-weight:500;min-height:2.6rem}
+.stButton button[kind=secondary],.stDownloadButton button,.stFormSubmitButton button[kind=secondaryFormSubmit]{background:FILL;color:TINT}
+.stButton button[kind=primary],.stFormSubmitButton button[kind=primaryFormSubmit]{background:TINT;color:#fff;font-weight:600}
+.stButton button:disabled{opacity:.45}
+.stButton button:active{opacity:.7}
+[data-testid=stPills] button{border:0;background:FILL;color:INK;min-height:2.3rem}
+[data-testid=stPills] button[aria-checked=true],[data-testid=stPills] button[aria-pressed=true]{background:TINT;color:#fff}
+
+[data-testid=stMetric]{background:CARD;border-radius:16px;padding:.8rem .95rem;height:100%}
+[data-testid=stMetricLabel] p{color:SOFT;font-size:.85rem;white-space:normal}
+[data-testid=stMetricValue]{font-size:1.55rem;font-weight:700;letter-spacing:-.02em}
+[data-testid=stMetricDelta]{font-size:.8rem;background:none!important;padding:0;white-space:normal}
+[data-testid=stMetricDelta] svg,[data-testid=stMetricDeltaIcon-Up],[data-testid=stMetricDeltaIcon-Down]{display:none}
+[data-testid=stMetricDelta] *{white-space:normal!important;overflow:visible!important}
+.st-key-goal_card [data-testid=stMetric]{padding:0;background:none}
+.st-key-goal_card [data-testid=stMetricValue]{font-size:2.3rem}
+[data-testid=stHorizontalBlock]:has([data-testid=stMetric]){flex-wrap:wrap;gap:.7rem}
+[data-testid=stHorizontalBlock]:has([data-testid=stMetric])>[data-testid=stColumn]{flex:1 1 calc(50% - .35rem);min-width:calc(50% - .35rem);width:calc(50% - .35rem)}
+
+[data-testid=stExpander] details{border:0;background:CARD;border-radius:14px}
+[data-testid=stExpander] summary{padding:.7rem .95rem}
+[data-testid=stForm],[class*=st-key-card_],[class*=st-key-shotcard_]{border:0;background:CARD;border-radius:16px;padding:1rem}
+[class*=st-key-chart_]{background:CARD;border-radius:16px;padding:.9rem .7rem .3rem}
+[data-testid=stDataFrame],[data-testid=stDataFrameResizable]{border-radius:14px;overflow:hidden}
+[data-testid=stAlertContainer]{border-radius:14px;border:0}
+[data-testid=stFileUploaderDropzone]{background:CARD;border-radius:16px;border:0}
+[data-testid=stNumberInputContainer] button{background:none}
+
+[class*=st-key-list_]{background:CARD;border-radius:16px;padding:.15rem .95rem;gap:0!important}
+[class*=st-key-line_],[class*=st-key-shotline_] [data-testid=stHorizontalBlock],[class*=st-key-shotline_] [data-testid=stLayoutWrapper]>div{flex-wrap:nowrap!important}
+[class*=st-key-line_],[class*=st-key-shotline_]{border-bottom:1px solid LINE;padding:.45rem 0}
+[class*=st-key-list_]>*:last-child[class*=st-key-line_],[class*=st-key-list_]>*:last-child[class*=st-key-shotline_],[class*=st-key-list_]>*:last-child [class*=st-key-line_],[class*=st-key-list_]>*:last-child [class*=st-key-shotline_]{border-bottom:0}
+[class*=st-key-del_] button,[class*=st-key-shot_del_] button,[class*=st-key-delete_exp_] button,[class*=st-key-delete_saving_] button{background:none!important;color:SOFT!important;min-height:2rem;padding:0 .4rem}
+[class*=st-key-shot_edit_] button{min-height:2rem;padding:0 .7rem}
+"""
+for name, color in {"PAGE": PAGE_BG, "CARD": CARD, "FILL": FILL, "INK": INK, "SOFT": SOFT, "LINE": LINE, "TINT": TINT, "PICK": "#636366" if DARK else "#ffffff"}.items():
+    STYLE = re.sub(rf"\b{name}\b", color, STYLE)
+st.html(f"<style>{STYLE}</style>")
+
+GREEN, RED, BLUE = ("#30d158", "#ff453a", "#0a84ff") if DARK else ("#34c759", "#ff3b30", "#007aff")
 
 G0 = {
     "Обязательные": [
@@ -55,6 +140,7 @@ COLOR_EMOJI = {
     "Зелёный": "🟩", "Синий": "🟦", "Красный": "🟥", "Оранжевый": "🟧", "Жёлтый": "🟨",
     "Фиолетовый": "🟪", "Розовый": "🌸", "Бирюзовый": "💠", "Серый": "⬜", "Коричневый": "🟫",
 }
+AXIS = alt.Axis(labelExpr="replace(format(datum.value, ',.0f'), /,/g, ' ')", tickCount=4, domain=False, ticks=False)      # 10 000 вместо 10,000
 MN = ["янв", "фев", "мар", "апр", "май", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
 
 ICONS = [
@@ -347,7 +433,7 @@ def default_data():
     return {
         "v": 2, "rev": 0, "cfg": {},
         "cats": {category: group for group, categories in G0.items() for category in categories},
-        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {},
+        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {}, "hidden": {},
     }
 
 
@@ -373,7 +459,7 @@ def migrate(data):
 
     defaults = {
         "cats": {category: group for group, categories in G0.items() for category in categories},
-        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {}, "rev": 0,
+        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {}, "hidden": {}, "rev": 0,
     }
     for key, value in defaults.items():
         result.setdefault(key, value)
@@ -465,7 +551,7 @@ def merge(local_data, remote_data, base_data=None):
     if base_data is not None:
         out["trash"] = _merge_lists(get_base("trash"), local_data["trash"], remote_data["trash"])[-500:]
         out["rec"] = _merge_lists(get_base("rec"), local_data["rec"], remote_data["rec"])
-        for key in ("inc", "cats", "bud", "style", "rules", "cfg"):
+        for key in ("inc", "cats", "bud", "style", "rules", "hidden", "cfg"):
             out[key] = _merge_dicts(get_base(key), local_data[key], remote_data[key])
     else:
         trash_by_id = {}
@@ -473,7 +559,7 @@ def merge(local_data, remote_data, base_data=None):
             if isinstance(item, dict) and "id" in item:
                 trash_by_id[(item.get("k"), str(item["id"]))] = item
         out["trash"] = list(trash_by_id.values())[-500:]
-        for key in ("inc", "cats", "bud", "style", "rules", "cfg"):
+        for key in ("inc", "cats", "bud", "style", "rules", "hidden", "cfg"):
             out[key] = {**remote_data[key], **local_data[key]}
         out["rec"] = local_data["rec"]
     out["rev"] = max(local_data.get("rev", 0), remote_data.get("rev", 0))
@@ -926,6 +1012,26 @@ def motivation_messages():
 
 # ========================= Иконки и цвета категорий =========================
 
+def operation_name(kind):
+    return {"dep": "Взнос со стороны", "wd": "Снял", "p25": "Отложил %", "rest": "Остаток", "bonus": "Поощрение"}.get(kind, kind or "Запись")
+
+
+def show_chart(chart):
+    """График в карточке."""
+    number = st.session_state["chart_n"] = st.session_state.get("chart_n", 0) + 1
+    with st.container(key=f"chart_{number}"):
+        st.altair_chart(chart.configure(background=CARD).configure_axis(gridColor=LINE, labelColor=SOFT, domainColor=LINE).configure_view(strokeWidth=0).configure_legend(labelColor=SOFT, orient="bottom"), width="stretch")
+
+
+def record_line(place, label, entry, sign, key):
+    """Строка списка записей: название и дата слева, сумма и удаление справа."""
+    with place.container(key=f"line_{key}", horizontal=True, vertical_alignment="center", gap="small"):
+        details = " · ".join(x for x in (short_day(str(entry.get("d", ""))), str(entry.get("n") or "").replace("*", "").replace("[", "(").replace("]", ")")) if x)
+        st.markdown(f"{label}  \n:gray[:small[{details}]]", width="stretch")
+        st.markdown(f"**{sign}{money(entry.get('a', 0))}**", width="content")
+        return st.button("", icon=":material/close:", key=key, help="Удалить")
+
+
 def style_of(category):
     """(иконка, цвет в hex, название цвета) категории."""
     custom = D["style"].get(category, {}) if isinstance(D.get("style"), dict) else {}
@@ -965,9 +1071,11 @@ def move_category_records(old, new):
     for item in D["trash"]:
         if isinstance(item, dict) and item.get("e", {}).get("c") == old:
             item["e"]["c"] = new
-    for shop, category in list(D["rules"].items()):          # запомненные статьи для скринов банка
-        if category == old:
+    for shop, rule in list(D["rules"].items()):              # запомненные статьи для скринов банка
+        if rule == old:
             D["rules"][shop] = new
+        elif isinstance(rule, dict) and rule.get("c") == old:
+            D["rules"][shop] = {**rule, "c": new}
 
 
 def tile_css(items, selected=None):
@@ -976,9 +1084,9 @@ def tile_css(items, selected=None):
     for key, category in items:
         _, color, _ = style_of(category)
         if category == selected:
-            rules.append(f".st-key-{key} button{{background:{color}!important;color:#fff!important;border:2px solid {color}!important;border-radius:14px!important}}")
+            rules.append(f".st-key-{key} button{{background:{color}!important;color:#fff!important}}")
         else:
-            rules.append(f".st-key-{key} button{{background:{color}22!important;border:1px solid {color}!important;border-radius:14px!important}}")
+            rules.append(f".st-key-{key} button{{background:{color}26!important;color:{INK}!important}}")
     return "<style>" + "".join(rules) + "</style>" if rules else ""
 
 
@@ -1000,9 +1108,14 @@ def quick_expenses(limit=6):
 
 # ========================= Скрины банка =========================
 
-SHOT_SKIP = "🚫 Не добавлять"
 SHOT_INCOME = "Доп. доход"
+SHOT_CASHBACK = "Кешбек"
+SHOT_KIND = {SHOT_INCOME: "in", SHOT_CASHBACK: "cb"}
+SHOT_ALL = "⋯ Все статьи"
+WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
 short_day = lambda day: f"{day[8:10]}.{day[5:7]}"
+day_span = lambda days: short_day(days[0]) + (f" — {short_day(days[-1])}" if days[-1] != days[0] else "")
+exact_money = lambda value: f"{value:,.2f}".replace(",", " ").replace(".00", "").replace(".", ",") + " ₽"
 
 
 def shots_sig():
@@ -1011,14 +1124,29 @@ def shots_sig():
 
 
 def shots_sort():
-    """Раскладывает прочитанные строки по спискам; номер партии в ключах сбрасывает старые правки таблиц."""
+    """Собирает строки заново с учётом всех ответов. Правки хранятся отдельно и поэтому не теряются."""
     import bank_shots
     box = st.session_state["shots"]
-    owner = st.session_state.get("shots_owner", box["owner"]).strip()
-    box["owner"] = owner
     box["sig"] = shots_sig()
-    box["rows"] = bank_shots.sort_rows(box["shots"], list(D["cats"]), {**D["rules"], **box["picked"]}, D["exp"], owner, D["rec"])
-    box["gen"] = st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
+    shots, box["now_totals"] = bank_shots.move_days(box["shots"], box["totals"], box["day"])
+    box["now"] = shots
+    box["rows"] = bank_shots.sort_rows(shots, list(D["cats"]), {**D["rules"], **box["known"]}, D["exp"], box["owner"], D["rec"],
+                                       box["edits"], D["hidden"], box["gone"], box["back"], box["okay"])
+
+
+def shots_setting():
+    box = st.session_state["shots"]
+    box["owner"] = (st.session_state.get("shots_owner") or box["owner"] or "").strip()
+    box["day"] = st.session_state.get("shots_day_fix") or box["day"]
+    shots_sort()
+
+
+def shots_start(shots, totals, errors, day, owner, moved=False):
+    st.session_state["shots"] = {
+        "shots": shots, "totals": totals, "errors": errors, "bid": uid(), "day": day, "moved": moved, "owner": owner,
+        "edits": {}, "known": {}, "gone": set(), "back": set(), "okay": set(), "open": None, "all": None, "message": {},
+    }
+    shots_sort()
 
 
 def shots_read(files, shot_day):
@@ -1040,171 +1168,431 @@ def shots_read(files, shot_day):
             errors.append(f"{file.name}: не получилось прочитать.")
     bar.empty()
     flat = [row for shot in shots for row in shot]
-    st.session_state["shots"] = {"shots": shots, "totals": totals, "errors": errors, "picked": {}, "bid": uid(), "owner": cfg.get("own") or bank_shots.guess_owner(flat)}
-    st.session_state.pop("shots_owner", None)
-    shots_sort()
+    day = bank_shots.guess_shot_day(shots, shot_day)
+    shots_start(shots, totals, errors, day, cfg.get("own") or bank_shots.guess_owner(flat), day != shot_day)
     places = [row["place"] for row in st.session_state["shots"]["rows"]]
-    log("shots_read", files=len(files), rows=len(places), ask=places.count("ask"), skip=places.count("skip"),
-        unsure=sum(not row["sure"] for row in flat), errors=len(errors), ms=int((time.time() - started) * 1000))
+    log("shots_read", files=len(files), rows=len(places), ask=places.count("ask"), shop=places.count("shop"), skip=places.count("skip"),
+        unsure=sum(not row["sure"] for row in flat), day_moved=day != shot_day, errors=len(errors), ms=int((time.time() - started) * 1000))
+
+
+def shots_answer(token, numbers, category=None):
+    """Ответ в карточке или в открытой строке: статья + то, что вписано в поля. category=None — взять нажатую кнопку статьи."""
+    import bank_shots
+    box, state = st.session_state["shots"], st.session_state
+    name = lambda field: f"shot_{field}_{box['bid']}_{token}"
+    picked = category or state.get(name("pick")) or state.get(name("more"))
+    if picked == SHOT_ALL:
+        box["all"] = token
+        return
+    if not picked:                                           # повторное нажатие сняло выбор
+        return
+    rows = {row["i"]: row for row in box["rows"]}
+    first = rows[numbers[0]]
+    comment = (state.get(name("note")) or "").strip()
+    day, amount = state.get(name("day")), state.get(name("sum"))
+    shared = bool(first["key"]) and state.get(name("same"), True)
+    if comment == first["n"]:                                # поле не трогали
+        comment = ""
+    elif comment and not token.startswith("line") and first["name"]:
+        comment = f"{first['name']} · {comment}"
+    note_shared = shared and (not token.startswith("row") or not first["sure_c"])      # вопрос был о дате или повторе → комментарий только этой строке
+    for number in numbers:
+        change = box["edits"].setdefault(number, {})
+        if day:
+            change["d"] = str(day)
+        if amount:
+            change["amount"] = round(float(amount), 2)
+        change.pop("c", None)
+        if not shared:
+            change["c"] = picked
+        if comment and not note_shared:
+            change["n"] = comment
+    if shared:
+        old = bank_shots.find_rule(first["key"], {**D["rules"], **box["known"]}, first["name"]) or {}
+        rule = {"c": picked, "t": first["name"] if not first["key"].startswith(("чел", "+ чел")) else first["n"].split(" · ")[0]}
+        note = comment if comment and note_shared else old.get("n", "")
+        if note:
+            rule["n"] = note
+        box["known"][first["key"]] = rule
+    ready = all((box["edits"][n].get("d") or rows[n]["d"]) and (box["edits"][n].get("amount") or rows[n]["amount"]) for n in numbers)
+    if ready:
+        box["okay"].update(numbers)
+        box["message"].pop(token, None)
+    else:
+        box["message"][token] = "Статью записал. Осталось указать дату и сумму."
+    box["open"] = box["all"] = None
+    shots_sort()
+    same = sum(row["key"] == first["key"] and row["place"] not in ("skip", "gone") for row in box["rows"]) if shared else 0
+    if same > 1:
+        box["toast"] = f"{first['name']}: «{picked}» — применил ко всем, их {same}"
+
+
+def shots_drop(numbers):
+    box = st.session_state["shots"]
+    box["gone"].update(numbers)
+    box["back"].difference_update(numbers)
+    box["open"] = None
+    shots_sort()
+
+
+def shots_return(number):
+    box = st.session_state["shots"]
+    box["back"].add(number)
+    box["gone"].discard(number)
+    shots_sort()
+
+
+def shots_open(number):
+    box = st.session_state["shots"]
+    box["open"] = None if box["open"] == number else number
+    box["all"] = None
+
+
+def shot_label(category):
+    return category if category == SHOT_ALL else f"💰 {category}" if category == SHOT_INCOME else f"🎁 {category}" if category == SHOT_CASHBACK else f"{style_of(category)[0]} {category}"
+
+
+def shots_picker(token, row, numbers):
+    """Выбор статьи в одно касание: сначала вероятные, остальные — по группам за кнопкой «Все статьи»."""
+    box = st.session_state["shots"]
+    if row["sign"] == "+":
+        return
+    usage = E["c"].value_counts()
+    group = D["cats"].get(row["c"])
+    ranked = sorted(D["cats"], key=lambda c: (c != row["c"], D["cats"][c] != group, -int(usage.get(c, 0)), c))
+    if group:                                                # половина — соседи догадки, половина — самые частые
+        popular = sorted(D["cats"], key=lambda c: (-int(usage.get(c, 0)), c))
+        ranked = list(dict.fromkeys(ranked[:4] + popular))
+    if box["all"] != token:
+        st.pills("Статья", ranked[:8] + ([SHOT_ALL] if len(ranked) > 8 else []), format_func=shot_label, key=f"shot_pick_{box['bid']}_{token}",
+                 on_change=shots_answer, args=(token, numbers), label_visibility="collapsed")
+        return
+    groups = {}
+    for category, name in D["cats"].items():
+        groups.setdefault(name, []).append(category)
+    for index, (name, names) in enumerate(sorted(groups.items(), key=lambda item: -sum(int(usage.get(c, 0)) for c in item[1]))):
+        key = f"shot_group{index}_{box['bid']}_{token}"
+        st.pills(name, names, format_func=shot_label, key=key, on_change=shots_from_group, args=(token, numbers, key))
+
+
+def shots_from_group(token, numbers, key):
+    picked = st.session_state.get(key)
+    if picked:
+        shots_answer(token, numbers, picked)
 
 
 def shots_apply(items):
-    """Добавляет проверенные строки одной записью на диск и запоминает исправленные статьи."""
+    """Добавляет проверенные строки одной записью на диск, запоминает ответы и убранные строки."""
     import bank_shots
-    box = st.session_state["shots"]
-    source, ids, fixed = {row["i"]: row for row in box["rows"]}, [], 0
+    box, ids = st.session_state["shots"], []
     for item in sorted(items, key=lambda value: value["d"]):
-        row, income = source[item["i"]], item["c"] == SHOT_INCOME
-        made = add("exp", via="shot", d=item["d"], c=item["c"], a=round(float(item["a"]), 2), n=item["n"], t="in" if income else "e")
+        made = add("exp", via=item.get("via", "shot"), d=item["d"], c=item["c"], a=round(float(item["a"]), 2), n=item["n"], t=SHOT_KIND.get(item["c"], "e"))
         ids.append(made["id"])
-        if not income and item["c"] != row["hint"]:
-            fixed += 1
-            if row["name"] and not bank_shots.is_transfer(row):
-                D["rules"][bank_shots.shop_key(row["name"])] = item["c"]
-    D["rules"].update(box["picked"])
+    D["rules"].update(box["known"])
+    border = str(today - dt.timedelta(days=150))
+    for mark in [mark for mark in D["hidden"] if mark[:10] < border]:
+        del D["hidden"][mark]
+    marks = [bank_shots.signature(row) for row in box["rows"] if row["place"] == "gone" and row["d"] and row.get("src") != "voice"]
+    for mark in marks:
+        D["hidden"][mark] = D["hidden"].get(mark, 0) + 1
     if box["owner"]:
         cfg["own"] = box["owner"]
-    log("shots_added", count=len(ids), fixed_category=fixed)
-    st.session_state["shots_done"] = {"ids": ids, "sum": sum(i["a"] for i in items if i["c"] != SHOT_INCOME), "days": sorted({i["d"] for i in items})}
+    log("shots_added", count=len(ids), learned=len(box["known"]), removed=len(marks))
+    st.session_state["shots_done"] = {"ids": ids, "marks": marks, "sum": sum(i["a"] for i in items if i["c"] not in SHOT_KIND), "days": sorted({i["d"] for i in items})}
     st.session_state.pop("shots", None)
     st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
 
 
-def shots_shop_apply():
-    """Одна статья сразу для всех операций магазина."""
-    shop, category = st.session_state.get("shots_shop"), st.session_state.get("shots_shop_cat")
-    if shop and category:
-        st.session_state["shots"]["picked"][shop] = category
-        st.session_state["shots_shop"] = st.session_state["shots_shop_cat"] = None
-        log("shots_shop_set", cat=category)
-        shots_sort()
+def shots_fields(token, row, day=False, amount=False, note="", hint="Что это? Можно не заполнять"):
+    """Поля даты, суммы и комментария. Значения читает shots_answer."""
+    bid = st.session_state["shots"]["bid"]
+    if day:
+        st.date_input("Дата", value=safe_date(row["d"], None), key=f"shot_day_{bid}_{token}", format="DD.MM.YYYY")
+    if amount:
+        st.number_input("Сумма, ₽", min_value=0.0, value=row["amount"], step=1.0, format="%.2f", key=f"shot_sum_{bid}_{token}")
+    st.text_input("Комментарий", value=note, key=f"shot_note_{bid}_{token}", placeholder=hint, label_visibility="collapsed")
+
+
+def shots_card(token, group):
+    """Карточка вопроса: одна на магазин или человека, а не на каждую строку."""
+    box, row, numbers = st.session_state["shots"], group[0], [item["i"] for item in group]
+    with st.container(border=True, key=f"shotcard_{token}"):
+        if row["pic"]:
+            st.image(row["pic"], width="stretch")
+        else:
+            st.markdown(f"**{row['name'] or 'Без названия'} · {'+' if row['sign'] == '+' else ''}{exact_money(row['amount'])}**")
+        if len(group) > 1:
+            listed = ", ".join(f"{short_day(item['d'])} — {exact_money(item['amount'])}" for item in group[:5])
+            st.caption(f"Таких операций {len(group)}: {listed}{'…' if len(group) > 5 else ''}. Ответ применю ко всем.")
+        day = "" if len(group) > 1 else (short_day(row["d"]) + " · " if row["d"] else "")
+        st.caption(day + row["why"])
+        if box["message"].get(token):
+            st.warning(box["message"][token])
+        shots_fields(token, row, day=row["place"] == "ask" and (row["d"] is None or row.get("dated") == "maybe"),
+                     amount=row["place"] == "ask" and (row["amount"] is None or not row["sure"]))
+        with st.container(horizontal=True):
+            if row["c"]:
+                st.button(f"Верно: {shot_label(row['c'])}", type="primary", key=f"shot_yes_{box['bid']}_{token}", on_click=shots_answer, args=(token, numbers, row["c"]))
+            st.button("Убрать" + (f" все {len(group)}" if len(group) > 1 else ""), key=f"shot_no_{box['bid']}_{token}", on_click=shots_drop, args=(numbers,))
+        if row["sign"] == "-":
+            st.caption("Другая статья:" if row["c"] else "Нажми статью — сразу запомню:")
+            shots_picker(token, row, numbers)
+
+
+def shots_line(row):
+    """Строка общего списка: описание, статья (нажатие открывает правку) и корзина."""
+    box, number = st.session_state["shots"], row["i"]
+    mark = ":orange[:material/help:] " if row["place"] in ("ask", "shop") else ""
+    amount = exact_money(row["amount"]) if row["amount"] else "сумма?"
+    with st.container(key=f"shotline_{number}", gap="small"):
+        text = str(row["n"] or row["name"] or "без названия").replace("*", "").replace("[", "(").replace("]", ")")
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.markdown(mark + text + (f"  \n:gray[:small[{row['why']}]]" if row["place"] == "ready" and row["why"] else ""), width="stretch")
+            st.markdown(f"**{'+' if row['sign'] == '+' else ''}{amount}**", width="content")
+        with st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
+            st.button(shot_label(row["c"]) if row["c"] else "Выбрать статью", key=f"shot_edit_{box['bid']}_{number}", on_click=shots_open, args=(number,))
+            st.button("", icon=":material/delete:", key=f"shot_del_{box['bid']}_{number}", help="Убрать из списка", on_click=shots_drop, args=([number],))
+        if box["open"] == number:
+            token = f"line{number}"
+            with st.container(border=True):
+                shots_fields(token, row, day=True, amount=True, note=row["n"])
+                if row["key"]:
+                    st.checkbox(f"Для всех «{row['name']}» и на будущее", value=True, key=f"shot_same_{box['bid']}_{token}", help="Статья и комментарий применятся ко всем таким операциям и запомнятся. Дата и сумма меняются только у этой строки.")
+                shots_picker(token, row, [number])
+                if row["c"]:
+                    st.button("Сохранить, статья та же", type="primary", key=f"shot_save_{box['bid']}_{number}", on_click=shots_answer, args=(token, [number], row["c"]))
+
+
+def shots_submit(rows, place):
+    """Кнопка «Добавить» с итогом. Стоит и над списком, и под ним."""
+    active = [row for row in rows if row["place"] not in ("skip", "gone")]
+    bad = [row for row in active if not (row["c"] and row["d"] and row["amount"])]
+    spent = sum(row["amount"] or 0 for row in active if row["sign"] == "-")
+    days = sorted({row["d"] for row in active if row["d"]})
+    if not active:
+        st.info("Добавлять нечего: все строки убраны или уже внесены.")
+        return
+    st.markdown(f"**К добавлению: {len(active)}** · траты {money(spent)}" + (" · " + day_span(days) if days else ""))
+    if st.button(f"Добавить · {len(active)}", type="primary", key=f"shots_submit_{place}", width="stretch"):
+        if bad:
+            log("validation_error", where="shots", count=len(bad))
+            st.error("Осталось уточнить или убрать: " + ", ".join(f"{row['name'] or 'без названия'} {exact_money(row['amount'] or 0)}" for row in bad[:8]) + ("…" if len(bad) > 8 else ""))
+        else:
+            st.session_state["shots_commit"] = [{"d": row["d"], "a": row["amount"], "c": row["c"], "n": str(row["n"]).strip(), "via": row.get("src", "shot")} for row in active]
+            st.rerun()
 
 
 @st.fragment
 def shots_review():
-    """Проверка перед добавлением. Фрагмент: правки не перерисовывают всё приложение, поэтому на телефоне быстро."""
+    """Проверка перед добавлением. Фрагмент: нажатия не перерисовывают всё приложение, поэтому на телефоне быстро."""
     import bank_shots
     box = st.session_state.get("shots")
     if not box:
         return
-    gen, bid, rows = box["gen"], box["bid"], box["rows"]
-    usage = E["c"].value_counts()
-    options = sorted(D["cats"], key=lambda c: (-int(usage.get(c, 0)), c)) + [SHOT_INCOME]
-    label = lambda c: c if c == SHOT_SKIP else f"💰 {c}" if c == SHOT_INCOME else f"{style_of(c)[0]} {c}"
+    rows = box["rows"]
+    if box.get("toast"):
+        st.toast(box.pop("toast"))
     for text in box["errors"]:
         st.warning(text)
-    if not rows:
-        if st.button("Выбрать другие скрины", key="shots_reset_empty"):
-            st.session_state.pop("shots", None)
-            st.session_state["shots_gen"] = gen + 1
-            st.rerun()
-        return
-    st.text_input("Твоё имя в банке (переводы самому себе не считаются тратой)", value=box["owner"], key="shots_owner",
-                  on_change=shots_sort, placeholder="Например: Иван П.", help="Имя показано так, как его пишет банк в переводах. Если поменять, списки ниже соберутся заново.")
 
-    shops = {}
+    cards = {}
     for row in rows:
-        if row["place"] != "skip" and row["sign"] == "-" and row["name"] and not bank_shots.is_transfer(row):
-            shops.setdefault(bank_shots.shop_key(row["name"]), []).append(row)
-    if shops:
-        with st.expander("🏪 Поменять статью сразу для всех операций магазина", expanded=not D["rules"]):
-            st.caption("Начни с этого: например, столовая → «Обед на работе». Запомню и в следующий раз подставлю само. Ручные правки в таблице ниже после этого сбросятся.")
-            order = sorted(shops, key=lambda key: (-len(shops[key]), key))
-            st.selectbox("Магазин", order, index=None, key="shots_shop", placeholder="Выбери магазин",
-                         format_func=lambda key: f"{shops[key][0]['name']} · {len(shops[key])} шт. · сейчас: {shops[key][0]['c'] or 'не выбрана'}")
-            st.selectbox("Новая статья", options[:-1], index=None, key="shots_shop_cat", placeholder="Выбери статью", format_func=label)
-            st.button("Применить ко всем", key="shots_shop_apply", on_click=shots_shop_apply)
+        if row["place"] == "ask":
+            cards[f"row{row['i']}"] = [row]
+        elif row["place"] == "shop":
+            cards.setdefault(f"shop_{row['key'] or row['i']}", []).append(row)
+    if cards:
+        st.markdown(f"#### Сначала уточни · {len(cards)}")
+        st.caption("Ответ запомню и в следующий раз подставлю сам.")
+        order = sorted(cards.values(), key=lambda group: (group[0]["place"] != "ask", group[0]["c"] is not None, -len(group)))
+        for group in order:
+            token = f"row{group[0]['i']}" if group[0]["place"] == "ask" else "shop" + hashlib.md5(str(group[0]["key"] or group[0]["i"]).encode()).hexdigest()[:8]
+            shots_card(token, group)
+    elif rows:
+        st.success("Вопросов нет: проверь список и нажми «Добавить».")
+    if rows:
+        shots_submit(rows, "top")
 
-    chosen, problems = [], []
-    asked = [row for row in rows if row["place"] == "ask"]
-    if asked:
-        st.markdown(f"#### ❓ Реши сам · {len(asked)}")
-        for row in asked:
-            with st.container(border=True):
-                st.image(row["pic"], width="stretch")
-                st.caption(f"{short_day(row['d']) if row['d'] else 'дата не видна'} · {row['why']}")
-                day, amount = row["d"], row["amount"]
-                if day is None:
-                    value = st.date_input("Дата", value=None, key=f"shot_d_{bid}_{row['i']}", format="DD.MM.YYYY")
-                    day = str(value) if value else None
-                if amount is None or not row["sure"]:
-                    amount = st.number_input("Сумма, ₽", min_value=0.0, value=amount, step=1.0, format="%.2f", key=f"shot_a_{bid}_{row['i']}")
-                category = st.selectbox("Статья", [SHOT_SKIP] + options, index=options.index(row["c"]) + 1 if row["c"] in options else None, format_func=label,
-                                        placeholder="Выбери статью", key=f"shot_c_{bid}_{row['i']}")
-                comment = st.text_input("Комментарий", value=row["n"], key=f"shot_n_{bid}_{row['i']}")
-                if category == SHOT_SKIP:
-                    continue
-                title = row["name"] or "строка без названия"
-                if category is None:
-                    problems.append(f"«{title}» {money(amount or 0)}: выбери статью или «Не добавлять»")
-                elif not day:
-                    problems.append(f"«{title}» {money(amount or 0)}: укажи дату")
-                elif not amount:
-                    problems.append(f"«{title}»: укажи сумму")
-                else:
-                    chosen.append({"i": row["i"], "d": day, "a": float(amount), "c": category, "n": comment.strip()})
+    active = sorted((row for row in rows if row["place"] not in ("skip", "gone")), key=lambda row: (row["d"] or "9", -row["i"]), reverse=True)
+    if active:
+        st.markdown(f"#### Все операции · {len(active)}")
+        st.caption("Нажми на статью, чтобы поправить строку. Корзина убирает её сразу, вернуть можно внизу.")
+        for day in dict.fromkeys(row["d"] for row in active):
+            part = [row for row in active if row["d"] == day]
+            total = sum(row["amount"] or 0 for row in part if row["sign"] == "-")
+            title = f"{short_day(day)}, {WEEKDAYS[dt.date.fromisoformat(day).weekday()]}" if day else "Без даты"
+            st.markdown(f"##### {title} · {money(total)}")
+            with st.container(key=f"list_day_{day}"):
+                for row in part:
+                    shots_line(row)
+        shots_submit(rows, "bottom")
 
-    def table(place, ticked):
-        part = sorted((row for row in rows if row["place"] == place), key=lambda row: (row["d"] or "", -row["i"]), reverse=True)
-        frame = pd.DataFrame({"on": [ticked] * len(part), "n": [row["n"] for row in part], "a": [row["amount"] for row in part],
-                              "c": [row["c"] for row in part], "d": [safe_date(row["d"], None) for row in part], "why": [row["why"] for row in part]},
-                             index=[row["i"] for row in part])
-        config = {
-            "on": st.column_config.CheckboxColumn("✓", width=44), "n": st.column_config.TextColumn("Описание", width=112),
-            "a": st.column_config.NumberColumn("Сумма", min_value=0.01, format="%.2f", width=76), "c": st.column_config.SelectboxColumn("Статья", options=options, width=126),
-            "d": st.column_config.DateColumn("Дата", format="DD.MM.YY"), "why": st.column_config.TextColumn("Заметка", disabled=True),
-        }
-        edited = st.data_editor(frame, hide_index=True, width="stretch", key=f"shots_{place}_{gen}", column_config=config, num_rows="fixed")
-        for number, line in edited.iterrows():
-            if not line["on"]:
-                continue
-            title = line["n"] if isinstance(line["n"], str) and line["n"] else "строка без названия"
-            if not isinstance(line["c"], str) or pd.isna(line["d"]) or pd.isna(line["a"]):
-                problems.append(f"«{title}»: заполни статью, дату и сумму")
-                continue
-            chosen.append({"i": int(number), "d": str(pd.to_datetime(line["d"]).date()), "a": float(line["a"]), "c": line["c"],
-                           "n": line["n"].strip() if isinstance(line["n"], str) else ""})
+    away = [row for row in rows if row["place"] in ("gone", "skip")]
+    if away:
+        with st.expander(f"Не добавляю · {len(away)}: повторы, переводы себе, убранные"):
+            for row in sorted(away, key=lambda row: (row["place"] != "gone", -row["i"])):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.button("Вернуть", key=f"shot_back_{box['bid']}_{row['i']}", on_click=shots_return, args=(row["i"],))
+                    st.markdown(f"{short_day(row['d']) if row['d'] else '—'} · {row['name'] or 'без названия'} · **{'+' if row['sign'] == '+' else ''}{exact_money(row['amount'] or 0)}** :gray[{row['why']}]", width="stretch")
 
-    ready = sum(row["place"] == "ready" for row in rows)
-    if ready:
-        st.markdown(f"#### ✅ Готово к добавлению · {ready}")
-        st.caption("Нажми на ячейку, чтобы поправить. Сними ✓, если строку добавлять не нужно. Исправленную статью запомню для этого магазина.")
-        table("ready", True)
-    skipped = sum(row["place"] == "skip" for row in rows)
-    if skipped:
-        with st.expander(f"🚫 Не добавляю · {skipped} (переводы себе, отклонённые, повторы)"):
-            st.caption("Если строка всё-таки нужна — поставь ✓ и выбери статью.")
-            table("skip", False)
-
-    for day, bank, mine in bank_shots.compare_totals(box["shots"], box["totals"]):
+    for day, bank, mine in bank_shots.compare_totals(box["now"], box["now_totals"]):
         if abs(bank - mine) < 0.01:
-            st.caption(f"✔ {short_day(day)}: сумма строк сходится с итогом дня в банке, {bank:.2f} ₽.")
+            st.caption(f"{short_day(day)}: сумма строк сходится с итогом дня в банке, {exact_money(bank)}")
         else:
-            st.warning(f"{short_day(day)}: банк показывает итог {bank:.2f} ₽, а на скрине набралось {mine:.2f} ₽. Либо не все операции попали на скрин, либо сумма прочитана неверно.")
+            st.warning(f"{short_day(day)}: банк показывает итог {exact_money(bank)}, а на скрине набралось {exact_money(mine)}. Либо не все операции попали на скрин, либо сумма прочитана неверно.")
 
-    spent = [item for item in chosen if item["c"] != SHOT_INCOME]
-    if chosen:
-        days = sorted({item["d"] for item in chosen})
-        st.markdown(f"**Будет добавлено: {len(chosen)}** · траты {money(sum(item['a'] for item in spent))} · {short_day(days[0])} — {short_day(days[-1])}")
-        with st.expander("По дням"):
-            by_day = pd.DataFrame(chosen).assign(e=lambda f: f["a"].where(f["c"] != SHOT_INCOME, 0)).groupby("d").agg(Записей=("a", "size"), Траты=("e", "sum"))
-            st.dataframe(by_day.rename_axis("Дата"), width="stretch")
-    with st.container(horizontal=True):
-        if st.button(f"Добавить · {len(chosen)}", type="primary", key="shots_submit", disabled=not chosen and not problems):
-            if problems:
-                log("validation_error", where="shots", count=len(problems))
-                st.session_state["shots_problems"] = True
-            else:
-                st.session_state["shots_commit"] = chosen
-                st.session_state.pop("shots_problems", None)
-                st.rerun()
-        if st.button("Отменить и выбрать другие", key="shots_reset"):
-            for name in ("shots", "shots_problems"):
-                st.session_state.pop(name, None)
-            st.session_state["shots_gen"] = gen + 1
-            st.rerun()
-    if problems and st.session_state.get("shots_problems"):
-        st.error("Осталось решить:\n\n" + "\n".join(f"- {text}" for text in problems[:12]) + (f"\n- …и ещё {len(problems) - 12}" if len(problems) > 12 else ""))
+    relative = any(row.get("rel") is not None for row in rows)
+    if any(row.get("src") != "voice" for row in rows):
+        with st.expander("Имя в банке и день скринов", expanded=bool(box["moved"]) or not box["owner"]):
+            if box["moved"] and relative:
+                st.info(f"Судя по другим скринам, «Сегодня» — это {short_day(str(box['day']))}. Если не так, поправь.")
+            st.text_input("Твоё имя в банке (переводы самому себе не считаются тратой)", value=box["owner"], key="shots_owner", on_change=shots_setting, placeholder="Например: Иван П.")
+            if relative:
+                st.date_input("Когда сделаны скрины с «Сегодня» и «Вчера»", value=box["day"], key="shots_day_fix", on_change=shots_setting, format="DD.MM.YYYY")
+    if st.button("Отменить всё и начать заново", key="shots_reset"):
+        st.session_state.pop("shots", None)
+        st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
+        st.rerun()
+
+
+def shots_memory():
+    """Что запомнено по прошлым скринам — с возможностью забыть."""
+    if not D["rules"]:
+        return
+    with st.expander(f"Что я запомнил · {len(D['rules'])}"):
+        def title(key):
+            rule = D["rules"][key] if isinstance(D["rules"][key], dict) else {"c": D["rules"][key]}
+            return f"{rule.get('t') or key} → {rule.get('c')}" + (f" ({rule['n']})" if rule.get("n") else "")
+        for key in sorted(D["rules"], key=title):
+            st.markdown(f"- {title(key)}")
+        forget = st.multiselect("Забыть", sorted(D["rules"], key=title), format_func=title, key="shots_forget", placeholder="Выбери, что забыть")
+        if forget and st.button("Забыть выбранное", key="shots_forget_go"):
+            for key in forget:
+                D["rules"].pop(key, None)
+            st.session_state.pop("shots_forget", None)
+            log("shots_forget", count=len(forget))
+            commit()
+
+
+def shots_finish():
+    """Запись проверенного и плашка с отменой. Общая для скринов и голоса."""
+    if st.session_state.get("shots_commit"):
+        shots_apply(st.session_state.pop("shots_commit"))
+        commit()
+    done = st.session_state.get("shots_done")
+    if done:
+        st.success(f"Добавлено записей: {len(done['ids'])}, траты {money(done['sum'])}, {day_span(done['days'])}.")
+        if st.button("Отменить всю эту загрузку", key="shots_undo"):
+            ids = set(done["ids"])
+            for entry in [e for e in D["exp"] if e["id"] in ids]:
+                trash("exp", entry)
+            for mark in done.get("marks", []):               # отменил загрузку целиком → убранные строки снова предложим
+                D["hidden"][mark] = D["hidden"].get(mark, 0) - 1
+                if D["hidden"][mark] <= 0:
+                    del D["hidden"][mark]
+            log("shots_undo", count=len(ids))
+            st.session_state.pop("shots_done", None)
+            commit()
+
+
+VOICE_JS = """
+export default function ({ parentElement, setTriggerValue }) {
+  const button = parentElement.querySelector("button"), live = parentElement.querySelector(".live"), hint = parentElement.querySelector(".hint");
+  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Speech) { button.disabled = true; hint.textContent = "Этот браузер не умеет распознавать речь. Нажми на поле ниже и надиктуй с клавиатуры телефона."; return; }
+  let ear = null, text = "", on = false;
+  const idle = () => { on = false; button.classList.remove("on"); button.setAttribute("aria-label", "Начать запись"); };
+  button.onclick = () => {
+    if (on) { ear.stop(); return; }
+    ear = new Speech(); ear.lang = "ru-RU"; ear.continuous = true; ear.interimResults = true; text = ""; live.textContent = ""; hint.textContent = "Говори. Нажми ещё раз, когда закончишь.";
+    ear.onresult = (event) => {
+      const parts = [];
+      for (const result of event.results) {
+        const piece = result[0].transcript.trim(), last = parts[parts.length - 1];
+        if (!piece) continue;
+        if (last && piece.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = piece; else parts.push(piece);
+      }
+      text = parts.join(", "); live.textContent = text;
+    };
+    ear.onerror = (event) => {
+      const why = { "not-allowed": "Нет доступа к микрофону: разреши его в настройках браузера.", "no-speech": "Ничего не услышал, попробуй ещё раз.", "network": "Нет связи с сервисом распознавания. Надиктуй в поле ниже." };
+      hint.textContent = why[event.error] || "Не получилось записать. Надиктуй в поле ниже.";
+    };
+    ear.onend = () => { const said = text; idle(); if (said) { hint.textContent = "Разбираю…"; setTimeout(() => { if (!on) { hint.textContent = "Нажми и говори"; live.textContent = ""; } }, 2500); setTriggerValue("said", said); } };
+    ear.start(); on = true; button.classList.add("on"); button.setAttribute("aria-label", "Закончить запись");
+  };
+  return () => { if (ear) { ear.onend = null; ear.abort(); } };
+}
+"""
+VOICE_HTML = """<div class="mic"><button type="button" aria-label="Начать запись"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button><div class="hint">Нажми и говори</div><div class="live"></div></div>"""
+VOICE_CSS = """.mic{display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px 0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+button{width:76px;height:76px;border:0;border-radius:50%;background:#007aff;color:#fff;display:grid;place-items:center;cursor:pointer}
+button:disabled{background:#c7c7cc}button.on{background:#ff3b30;animation:beat 1.3s infinite}
+@keyframes beat{50%{box-shadow:0 0 0 14px rgba(255,59,48,.18)}}@media (prefers-reduced-motion:reduce){button.on{animation:none}}
+.hint{color:#8e8e93;font-size:15px;text-align:center}.live{font-size:17px;text-align:center;color:inherit}"""
+
+
+@st.cache_resource(show_spinner=False)
+def voice_mic():
+    return st.components.v2.component("voice_mic", html=VOICE_HTML, css=VOICE_CSS, js=VOICE_JS)
+
+
+def voice_take(text):
+    """Разбирает фразу и кладёт записи на экран проверки: в новую проверку или в уже начатую."""
+    import voice_input
+    entries = voice_input.parse(text, list(D["cats"]), today)
+    st.session_state["voice_said"] = text
+    log("voice_parsed", entries=len(entries), no_category=sum(e["c"] is None for e in entries), chars=len(text))
+    if not entries:
+        st.session_state["voice_empty"] = True
+        return
+    st.session_state.pop("voice_empty", None)
+    st.session_state.pop("shots_done", None)
+    rows, box = voice_input.to_rows(entries), st.session_state.get("shots")
+    if box:
+        box["shots"].append(rows)
+        box["totals"].append([])
+        shots_sort()
+    else:
+        shots_start([rows], [[]], [], today, cfg.get("own") or "")
+
+
+def voice_typed():
+    text = (st.session_state.get("voice_text") or "").strip()
+    if text:
+        voice_take(text)
+        st.session_state["voice_text"] = ""
+
+
+def voice_page():
+    try:
+        import bank_shots, voice_input  # noqa
+    except ImportError as error:
+        st.error(f"В репозитории не хватает файла {error.name}.py: положи его рядом с app.py.")
+        return
+    shots_finish()
+    try:
+        said = voice_mic()(key="voice_mic", on_said_change=lambda: None).said
+    except Exception as error:                               # старый Streamlit без таких компонентов: остаётся поле ввода
+        log("voice_mic_error", error=str(error)[:120])
+        said = None
+    if said:
+        voice_take(said)
+    st.text_area("Или напиши", key="voice_text", placeholder="Вчера продукты тысяча двести, такси 300, сегодня кофе 80", height=80, label_visibility="collapsed")
+    st.button("Разобрать", key="voice_go", on_click=voice_typed)
+    if st.session_state.get("voice_said"):
+        st.caption(f"Услышал: «{st.session_state['voice_said']}»")
+    if st.session_state.get("voice_empty"):
+        st.warning("Не нашёл суммы. Скажи, на что и сколько, например: «такси триста».")
+    if "shots" in st.session_state:
+        if st.session_state["shots"]["sig"] != shots_sig():
+            shots_sort()
+        shots_review()
+        return
+    st.session_state.pop("voice_said", None)
+    with st.expander("Как говорить"):
+        st.markdown("- «Вчера продукты тысяча двести, такси триста»\n- «Двадцатого декабря аптека 850»\n- «500 рублей на кафе в пятницу»\n- «Премия 5 тысяч», «кешбек 150»\n\nБез даты — значит сегодня. Перед сохранением всё можно поправить. Речь распознаёт сервис твоего браузера или телефона (Apple или Google), приложение получает только текст.")
+    shots_memory()
 
 
 def shots_page():
@@ -1216,19 +1604,7 @@ def shots_page():
     if missing:
         st.error(missing)
         return
-    if st.session_state.get("shots_commit"):
-        shots_apply(st.session_state.pop("shots_commit"))
-        commit()
-    done = st.session_state.get("shots_done")
-    if done:
-        st.success(f"Добавлено записей: {len(done['ids'])}, траты {money(done['sum'])}, {short_day(done['days'][0])} — {short_day(done['days'][-1])}.")
-        if st.button("↩ Отменить всю эту загрузку", key="shots_undo"):
-            ids = set(done["ids"])
-            for entry in [e for e in D["exp"] if e["id"] in ids]:
-                trash("exp", entry)
-            log("shots_undo", count=len(ids))
-            st.session_state.pop("shots_done", None)
-            commit()
+    shots_finish()
     if "shots" in st.session_state:
         if st.session_state["shots"]["sig"] != shots_sig():
             shots_sort()
@@ -1241,14 +1617,17 @@ def shots_page():
         st.session_state.pop("shots_done", None)
         shots_read(files, shot_day)
         st.rerun()
+    shots_memory()
 
 
 def run_ui():
+    st.session_state["chart_n"] = 0                          # номера карточек графиков начинаются заново при каждой перерисовке
     # ========================= Интерфейс =========================
 
     P_HOME, P_ADD, P_AN, P_SAV = "🏠 Главная", "➕ Внести", "📊 Аналитика", "💰 Накопления"
     P_HIS, P_GRP, P_MORE = "📜 История", "🗂 Группы", "⚙️ Ещё"
     PAGES = [P_HOME, P_ADD, P_AN, P_SAV, P_HIS, P_GRP, P_MORE]
+    NAV_ICON = dict(zip(PAGES, (f":material/{name}:" for name in ("home", "add_circle", "bar_chart", "savings", "history", "category", "more_horiz"))))
     KIND_DEP = "В накопления (со стороны)"
     KIND_HELP = {
         "Трата": "Покупка или платёж: уменьшает остаток после трат.",
@@ -1260,9 +1639,9 @@ def run_ui():
         "Из накоплений": "Взял из накоплений на траты: накопления уменьшаются, а свободные деньги месяца растут.",
     }
 
-    st.markdown("### 💰 Путь к миллиону")
-    page = st.pills("Раздел", PAGES, default=P_HOME, required=True, key="nav", label_visibility="collapsed")
+    page = st.pills("Раздел", PAGES, default=P_HOME, required=True, key="nav", label_visibility="collapsed", width="stretch", format_func=lambda name: NAV_ICON[name] + " " + name.split(" ", 1)[1])
     page = page or P_HOME
+    st.markdown("## " + ("Путь к миллиону" if page == P_HOME else page.split(" ", 1)[1]))
     if st.session_state.get("prev_page") != page:
         log("nav", page=page)
         st.session_state["prev_page"] = page
@@ -1278,28 +1657,19 @@ def run_ui():
     # ========================= Главная =========================
 
     if page == P_HOME:
-        st.metric(
-            "Накоплено (реально отложено)",
-            money(balance),
-            f"{balance / cfg['goal'] * 100:.1f}% от {money(cfg['goal'])}",
-            delta_color="off",
-        )
-        st.progress(max(0.0, min(1.0, balance / cfg["goal"])))
-
-        caption = (
-            f"Вложено {money(principal)} · проценты {money(interest)} · "
-            f"ставка {cfg['srate']:g}% · ещё примерно {money(year_interest)} за год"
-        )
-        if balance >= cfg["goal"]:
-            st.success("🎉 Цель достигнута!")
-        elif months_to_goal >= 240 or (monthly_addition <= 0 and daily_rate == 0):
-            caption += " · при текущем темпе цель не достигается"
-        else:
-            estimated_date = today + dt.timedelta(days=int(months_to_goal * 30.4))
-            caption += f" · ориентир достижения цели: {months_to_goal} мес. ({estimated_date:%m.%Y})"
-        st.caption(caption)
-        with st.expander("Как считается ориентир достижения цели"):
+        with st.container(key="card_goal"), st.container(key="goal_card"):
+            st.metric("Накоплено (реально отложено)", money(balance), f"{balance / cfg['goal'] * 100:.1f}% от {money(cfg['goal'])}", delta_color="off")
+            st.progress(max(0.0, min(1.0, balance / cfg["goal"])))
+            if balance >= cfg["goal"]:
+                st.success("Цель достигнута!")
+            elif months_to_goal >= 240 or (monthly_addition <= 0 and daily_rate == 0):
+                st.caption("При текущем темпе цель не достигается.")
+            else:
+                estimated_date = today + dt.timedelta(days=int(months_to_goal * 30.4))
+                st.caption(f"Цель — примерно через {months_to_goal} мес. ({estimated_date:%m.%Y})")
+        with st.expander("Подробнее о цели"):
             st.markdown(
+                f"Вложено {money(principal)}, проценты {money(interest)} по ставке {cfg['srate']:g}%, за год добавится примерно {money(year_interest)}.\n\n"
                 "Это **прогноз, а не обещание**: когда накопления дойдут до цели, если жить в нынешнем режиме и откладывать все свободные деньги.\n\n"
                 f"1. **Свободные деньги за месяц** ≈ доход {money(mc['inc'])} − обычные траты {money(variable_daily * 30.4)} "
                 f"(среднее за последние {window_days} дн. × 30,4) − обязательные платежи {money(regular_monthly)} (один раз в месяц) "
@@ -1309,10 +1679,10 @@ def run_ui():
                 "Реальные накопления — только то, что ты внёс кнопками «Отложить» и «Положить остаток». Прогноз пересчитывается вместе с твоими тратами."
             )
 
-        st.markdown(
-            f"**{month_label(current_month)}** · доход {money(mc['inc'])} · "
-            f"потрачено {money(mc['sp'])} из лимита {money(cfg['cap'])}"
-        )
+        with st.container(key="card_month"):
+            st.markdown(f"**Потрачено {money(mc['sp'])}** из {money(cfg['cap'])}")
+            st.progress(min(1.0, mc["sp"] / cfg["cap"]) if cfg["cap"] else 0.0)
+            st.caption(f"{month_label(current_month).capitalize()} · доход {money(mc['inc'])}")
 
         col_save, col_rest = st.columns(2)
         col_save.metric(
@@ -1347,7 +1717,7 @@ def run_ui():
             )
         days_left = calendar.monthrange(today.year, today.month)[1] - today.day
         if bonus_suggestion > 0:
-            st.info(f"🎉 Обычные траты на {money(saved_vs_plan)} ниже плана на сегодня. Можно поощрить накопления — например, на {money(bonus_suggestion)}.")
+            st.info(f"Обычные траты на {money(saved_vs_plan)} ниже плана на сегодня. Можно поощрить накопления — например, на {money(bonus_suggestion)}.")
             st.button("Поощрить накопления…", key="goto_bonus", on_click=goto_bonus, args=(bonus_suggestion,))
         if rest_net > 0:
             st.caption(f"≈ {money(rest_net / (days_left + 1))} в день до конца месяца — столько реально можно потратить.")
@@ -1361,7 +1731,7 @@ def run_ui():
                     st.write(f"{icon} {item.get('c')} — {money(item.get('a'))} (до {int(item.get('day', 1))}-го числа)")
                 st.caption("Список меняется в разделе «Группы» → «Регулярные платежи».")
         elif mandatory_rec:
-            st.caption("✔ Все обязательные регулярные платежи этого месяца уже списаны.")
+            st.caption("Все обязательные регулярные платежи этого месяца уже списаны.")
         else:
             st.caption("Добавь ипотеку, связь и подписки в «Группы» → «Регулярные платежи» — они будут вычитаться из остатка с 1-го числа.")
 
@@ -1379,8 +1749,9 @@ def run_ui():
         if today_regular:
             st.caption(f"Обязательные платежи сегодня ({money(today_regular)}) в этот показатель не входят.")
 
-        for message_type, message in motivation_messages():
-            (st.warning if message_type == "warning" else st.info)(message)
+        with st.container(key="card_tips"):
+            for message_type, message in motivation_messages():
+                st.markdown((":orange[:material/trending_up:] " if message_type == "warning" else ":green[:material/check_circle:] ") + message)
 
         if D["bud"]:
             group_spending = E[E["m"] == current_month].groupby("g")["a"].sum()
@@ -1393,16 +1764,16 @@ def run_ui():
                         text=f"{group}: {money(used)} из {money(limit)}" + (" ⚠️" if used > limit else ""),
                     )
 
-        st.markdown("**Последние записи**")
-        for entry in D["exp"][-6:][::-1]:
-            left, right = st.columns([6, 1])
+        if D["exp"]:
+            st.markdown("#### Последние записи")
+        recent_list = st.container(key="list_recent")
+        for entry in sorted(D["exp"], key=lambda item: (str(item.get("d", "")), int(item["id"])))[-6:][::-1]:
             if entry.get("t") == "cb":
                 label = "🎁 Кешбек"
             else:
                 label = f"{style_of(entry.get('c'))[0]} {entry.get('c', 'Запись')}"
             sign = "+" if entry.get("t") in ("cb", "in") else ""
-            left.write(f"{short_day(str(entry.get('d', '')))} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
-            if right.button("✕", key=f"delete_exp_{entry['id']}"):
+            if record_line(recent_list, label, entry, sign, f"delete_exp_{entry['id']}"):
                 trash("exp", entry)
                 commit()
 
@@ -1411,11 +1782,14 @@ def run_ui():
 
     add_mode = None
     if page == P_ADD:
-        add_mode = st.pills("Способ", ["✍️ Вручную", "📷 Со скринов банка"], default="✍️ Вручную", required=True, key="add_mode", label_visibility="collapsed")
+        add_mode = st.pills("Способ", ["✍️ Вручную", "🎙 Голосом", "📷 Со скринов банка"], default="✍️ Вручную", required=True, key="add_mode", label_visibility="collapsed", width="stretch",
+                            format_func={"✍️ Вручную": "Вручную", "🎙 Голосом": "Голосом", "📷 Со скринов банка": "Скрины"}.get)
         if add_mode == "📷 Со скринов банка":
             shots_page()
+        elif add_mode == "🎙 Голосом":
+            voice_page()
 
-    if page == P_ADD and add_mode != "📷 Со скринов банка":
+    if page == P_ADD and add_mode == "✍️ Вручную":
         entry_kind = st.radio(
             "Что вносим",
             ["Трата", "Кешбек", "Доп. доход", "Доход месяца", KIND_DEP, "Поощрение", "Из накоплений"],
@@ -1460,9 +1834,9 @@ def run_ui():
                 if quick_entry is None:
                     st.session_state.pop("last_quick", None)
                 else:
-                    st.info(f"⚡ Только что добавлено одним нажатием: **{quick_entry['c']} · {money(quick_entry['a'])}** за {quick_entry['d']} (без комментария). "
+                    st.info(f"Только что добавлено одним нажатием: **{quick_entry['c']} · {money(quick_entry['a'])}** за {quick_entry['d']} (без комментария). "
                             "Если нажал случайно — отмени.")
-                    if st.button("↩ Отменить это добавление", key="quick_undo"):
+                    if st.button("Отменить", key="quick_undo"):
                         trash("exp", quick_entry)
                         st.session_state.pop("last_quick", None)
                         log("quick_undo")
@@ -1470,7 +1844,7 @@ def run_ui():
 
             quick = quick_expenses(6)
             if quick:
-                st.caption("⚡ Быстро: нажатие СРАЗУ добавляет трату на сегодня с этой суммой и без комментария. Чтобы выбрать категорию и ввести свою сумму — плитки ниже.")
+                st.caption("Быстро: нажатие СРАЗУ добавит трату на сегодня с этой суммой.")
                 with st.container(horizontal=True):
                     for index, (category, amount) in enumerate(quick):
                         key = f"quick_{index}"
@@ -1480,7 +1854,7 @@ def run_ui():
                             st.session_state["last_quick"] = made["id"]
                             commit()
 
-            st.caption("Категория — сверху те, которыми пользуешься чаще")
+            st.caption("Категория")
             with st.container(horizontal=True):
                 for category in ranked[:8]:
                     key = f"cat_{cat_ids[category]}"
@@ -1544,11 +1918,11 @@ def run_ui():
                 for step_value in (100, 500, 1000, 5000):
                     st.button(f"+{step_value:,}".replace(",", " "), key=f"amt_add_{step_value}", on_click=add_to_amount, args=(step_value,))
                 st.button("Сбросить", key="amt_clear", on_click=set_amount, args=(None,))
-            entry_date = st.date_input("Дата", today, key="add_date")
+            entry_date = st.date_input("Дата", today, key="add_date", format="DD.MM.YYYY")
             comment_label = "Источник (подработка, возврат…)" if entry_kind == "Доп. доход" else "Комментарий"
             comment = st.text_input(comment_label, key="add_comment")
 
-            if st.button("Добавить", type="primary", key="add_submit"):
+            if st.button("Добавить", type="primary", key="add_submit", width="stretch"):
                 if not amount or amount <= 0:
                     log("validation_error", where="add_form", kind=entry_kind)
                     st.error("Введи сумму больше нуля.")
@@ -1646,40 +2020,39 @@ def run_ui():
                 "- **Отложено** — сколько из дохода реально ушло в накопления (25%, остаток, поощрения) и какую долю дохода это составляет против цели. Кешбек и взносы со стороны показаны отдельно: они не из дохода."
             )
 
-        st.markdown("**Последние 7 дней** (без обязательных платежей)")
+        st.markdown("#### Последние 7 дней")
         week_days = [today - dt.timedelta(days=i) for i in range(6, -1, -1)]
         weekday_names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
         labels7 = [f"{weekday_names[d.weekday()]} {d.day}" for d in week_days]
         this_week = [sum_between(EV, d, d) for d in week_days]
         week_before = [sum_between(EV, d - dt.timedelta(days=7), d - dt.timedelta(days=7)) for d in week_days]
         last7 = pd.DataFrame({"День": labels7, "Траты": this_week, "Неделей ранее": week_before})
-        st.altair_chart(
+        show_chart(
             alt.Chart(last7).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
-                x=alt.X("День:N", sort=labels7, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Траты:Q", title=None),
+                x=alt.X("День:N", sort=labels7, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Траты:Q", title=None, axis=AXIS),
                 color=alt.condition(alt.datum["Траты"] > daily_limit, alt.value(RED), alt.value(GREEN)),
                 tooltip=["День", "Траты", "Неделей ранее"],
-            ).properties(height=170),
-            width="stretch",
+            ).properties(height=170)
         )
         st.caption(f"Обычные траты за каждый из последних 7 дней. Красный — выше дневного ориентира ({money(daily_limit)}).")
 
         pct_values = [round(cur / prev * 100, 1) if prev > 0 else None for cur, prev in zip(this_week, week_before)]
         pct7 = pd.DataFrame({"День": labels7, "Процент": pct_values})
-        st.markdown("**К тому же дню прошлой недели, %**")
+        st.markdown("#### К прошлой неделе, %")
         if pct7["Процент"].notna().any():
             base_pct = alt.Chart(pct7.dropna()).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
-                x=alt.X("День:N", sort=labels7, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Процент:Q", title=None),
+                x=alt.X("День:N", sort=labels7, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("Процент:Q", title=None, axis=AXIS),
                 color=alt.condition(alt.datum["Процент"] > 100, alt.value(RED), alt.value(GREEN)), tooltip=["День", "Процент"],
             )
-            pct_text = alt.Chart(pct7.dropna()).mark_text(dy=-6).encode(x=alt.X("День:N", sort=labels7), y="Процент:Q", text=alt.Text("Процент:Q", format=".0f"))
+            pct_text = alt.Chart(pct7.dropna()).mark_text(dy=-6, color=INK).encode(x=alt.X("День:N", sort=labels7), y="Процент:Q", text=alt.Text("Процент:Q", format=".0f"))
             rule100 = alt.Chart(pd.DataFrame({"y": [100]})).mark_rule(strokeDash=[5, 4], color="#9ca3af").encode(y="y:Q")
-            st.altair_chart((base_pct + pct_text + rule100).properties(height=190), width="stretch")
+            show_chart((base_pct + pct_text + rule100).properties(height=190))
             missing = [label for label, value in zip(labels7, pct_values) if value is None]
             st.caption("100% — столько же, сколько в этот день неделей раньше; выше 100% (красный) — потратил больше, ниже (зелёный) — меньше." + (f" Нет данных для сравнения: {', '.join(missing)}." if missing else ""))
         else:
             st.caption("Не с чем сравнивать: неделей ранее обычных трат не было.")
 
-        st.markdown("**Где уходят деньги**")
+        st.markdown("#### Где уходят деньги")
         by_group = current_expenses.groupby("g")["a"].sum().sort_values(ascending=False).reset_index()
         if by_group.empty:
             st.caption("В этом месяце трат пока нет.")
@@ -1687,13 +2060,13 @@ def run_ui():
             by_group["Подпись"] = by_group["a"].map(lambda value: f"{money(value)} · {value / spent:.0%}")
             order_groups = list(by_group["g"])
             bars = alt.Chart(by_group).mark_bar(color=BLUE, cornerRadiusEnd=4).encode(
-                y=alt.Y("g:N", sort=order_groups, title=None), x=alt.X("a:Q", title=None), tooltip=["g", "a"],
+                y=alt.Y("g:N", sort=order_groups, title=None), x=alt.X("a:Q", title=None, axis=AXIS), tooltip=["g", "a"],
             )
-            labels = alt.Chart(by_group).mark_text(align="left", dx=4).encode(y=alt.Y("g:N", sort=order_groups), x="a:Q", text="Подпись:N")
-            st.altair_chart((bars + labels).properties(height=max(120, 34 * len(by_group))), width="stretch")
+            labels = alt.Chart(by_group).mark_text(align="left", dx=4, color=INK).encode(y=alt.Y("g:N", sort=order_groups), x="a:Q", text="Подпись:N")
+            show_chart((bars + labels).properties(height=max(120, 34 * len(by_group))))
             st.caption(f"Обязательные: **{money(mandatory)}** ({mandatory / spent:.0%}) · гибкие: **{money(flexible)}** ({flexible / spent:.0%}). Экономить проще на гибких.")
 
-            st.markdown("**Что изменилось к прошлому месяцу** (обычные траты, за те же дни)")
+            st.markdown("#### Что изменилось за месяц")
             diff = pd.DataFrame({"Сейчас": current_var.groupby("c")["a"].sum(), "Было": previous_same_var.groupby("c")["a"].sum()}).fillna(0)
             diff["Разница"] = diff["Сейчас"] - diff["Было"]
             growth = diff[diff["Разница"] > 0].sort_values("Разница", ascending=False).head(5)
@@ -1710,12 +2083,12 @@ def run_ui():
             if not top_flex.empty:
                 potential = float(top_flex.sum()) * 0.2
                 names = ", ".join(f"«{name}»" for name in top_flex.index)
-                tip = f"💡 Если снизить {names} на 20%, за месяц останется ещё ≈ {money(potential)}"
+                tip = f"Если снизить {names} на 20%, за месяц останется ещё ≈ {money(potential)}"
                 if monthly_addition > 0:
                     tip += f" — цель приблизится примерно на {potential * 30.4 / monthly_addition:.0f} дн."
                 st.info(tip)
 
-        st.markdown("**Обычные траты по дням месяца**")
+        st.markdown("#### Обычные траты по дням месяца")
         daily_data = pd.DataFrame({"День": range(1, days_in_month + 1)})
         daily_data["Траты"] = [
             float(current_var.loc[current_var["d"] == dt.date(year, month_number, day_number), "a"].sum())
@@ -1726,25 +2099,23 @@ def run_ui():
         if selected == current_month:
             daily_data.loc[daily_data["День"] > today.day, "Накопительно"] = None
         day_limit = var_limit / days_in_month if days_in_month else 0
-        st.altair_chart(
+        show_chart(
             alt.Chart(daily_data).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
                 x=alt.X("День:O", axis=alt.Axis(labelAngle=0, values=list(range(1, days_in_month + 1, 3)))),
-                y=alt.Y("Траты:Q", title=None),
+                y=alt.Y("Траты:Q", title=None, axis=AXIS),
                 color=alt.condition(alt.datum["Траты"] > day_limit, alt.value(RED), alt.value(GREEN)),
                 tooltip=["День", "Траты"],
-            ).properties(height=170),
-            width="stretch",
+            ).properties(height=170)
         )
         st.caption("Без обязательных платежей. Красные дни — выше дневного лимита на обычные траты: видно, когда случаются «пробои» бюджета.")
         line_data = daily_data.melt("День", ["Накопительно", "Лимит"], "Показатель", "Значение")
-        st.altair_chart(
+        show_chart(
             alt.Chart(line_data).mark_line(strokeWidth=3).encode(
-                x=alt.X("День:Q", title=None), y=alt.Y("Значение:Q", title=None),
+                x=alt.X("День:Q", title=None, axis=AXIS), y=alt.Y("Значение:Q", title=None, axis=AXIS),
                 color=alt.Color("Показатель:N", scale=alt.Scale(domain=["Накопительно", "Лимит"], range=[BLUE, "#9ca3af"]), title=None),
                 strokeDash=alt.condition(alt.datum["Показатель"] == "Лимит", alt.value([5, 4]), alt.value([0])),
                 tooltip=["День", "Показатель", "Значение"],
-            ).properties(height=170),
-            width="stretch",
+            ).properties(height=170)
         )
         st.caption("Синяя линия выше пунктирной — обычные траты идут быстрее плана, и есть риск выйти за лимит месяца.")
 
@@ -1753,17 +2124,16 @@ def run_ui():
             names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
             by_weekday = weekday_window.groupby(weekday_window["d"].map(lambda value: value.weekday()))["a"].sum() / 12
             weekday_data = pd.DataFrame({"День недели": names, "В среднем": [float(by_weekday.get(index, 0)) for index in range(7)]})
-            st.markdown("**В какие дни недели тратишь больше**")
-            st.altair_chart(
+            st.markdown("#### В какие дни недели тратишь больше")
+            show_chart(
                 alt.Chart(weekday_data).mark_bar(color=BLUE, cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(
-                    x=alt.X("День недели:N", sort=names, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("В среднем:Q", title=None), tooltip=["День недели", "В среднем"],
-                ).properties(height=150),
-                width="stretch",
+                    x=alt.X("День недели:N", sort=names, title=None, axis=alt.Axis(labelAngle=0)), y=alt.Y("В среднем:Q", title=None, axis=AXIS), tooltip=["День недели", "В среднем"],
+                ).properties(height=150)
             )
             st.caption("Средние обычные траты по дням недели за последние 12 недель — помогает понять привычки (например, выходные).")
 
         if not current_expenses.empty:
-            st.markdown("**Крупнейшие траты месяца**")
+            st.markdown("#### Крупнейшие траты месяца")
             biggest = current_expenses.nlargest(10, "a")[["d", "c", "a", "n"]].copy()
             biggest["c"] = biggest["c"].map(lambda value: f"{style_of(value)[0]} {value}")
             st.dataframe(biggest.rename(columns={"d": "Дата", "c": "Категория", "a": "Сумма", "n": "Комментарий"}), hide_index=True, width="stretch")
@@ -1783,14 +2153,13 @@ def run_ui():
             })
         monthly_table = pd.DataFrame(monthly_rows)
         if not monthly_table.empty:
-            st.markdown("**Динамика по месяцам**")
-            st.altair_chart(
+            st.markdown("#### Динамика по месяцам")
+            show_chart(
                 alt.Chart(monthly_table.melt("Месяц", ["Доход", "Траты", "Отложено"], "Тип", "Сумма")).mark_bar().encode(
-                    x=alt.X("Месяц:N", sort=list(monthly_table["Месяц"]), title=None), y=alt.Y("Сумма:Q", title=None), xOffset="Тип:N",
+                    x=alt.X("Месяц:N", sort=list(monthly_table["Месяц"]), title=None), y=alt.Y("Сумма:Q", title=None, axis=AXIS), xOffset="Тип:N",
                     color=alt.Color("Тип:N", scale=alt.Scale(domain=["Доход", "Траты", "Отложено"], range=[BLUE, RED, GREEN]), title=None),
                     tooltip=["Месяц", "Тип", "Сумма"],
-                ).properties(height=220),
-                width="stretch",
+                ).properties(height=220)
             )
             st.dataframe(monthly_table.iloc[::-1].round(0), hide_index=True, width="stretch")
             st.caption("«Отложено» — из дохода (без кешбека и взносов со стороны). Главный вопрос: доходит ли «% отложено» до цели (25% и выше) и не съедают ли траты доход.")
@@ -1816,7 +2185,7 @@ def run_ui():
             with st.form("savings_settings_form"):
                 new_rate = st.number_input("Ставка по накоплениям, % годовых", min_value=0.0, max_value=100.0, value=float(cfg["srate"]), step=0.5, key="set_srate")
                 new_start = st.number_input("Сумма накоплений на дату старта, ₽", min_value=0.0, value=float(cfg["start"]), step=1000.0, key="set_start")
-                new_sdate = st.date_input("Дата, с которой считать проценты", safe_date(cfg["sdate"], today), key="set_sdate")
+                new_sdate = st.date_input("Дата, с которой считать проценты", safe_date(cfg["sdate"], today), key="set_sdate", format="DD.MM.YYYY")
                 if st.form_submit_button("Сохранить", type="primary"):
                     cfg["srate"], cfg["start"], cfg["sdate"] = float(new_rate), float(new_start), str(new_sdate)
                     log("savings_settings_saved", rate=float(new_rate))
@@ -1832,21 +2201,18 @@ def run_ui():
             ],
         })
         if len(savings_chart) > 1:
-            st.altair_chart(
+            show_chart(
                 alt.Chart(savings_chart).mark_area(line={"color": GREEN}, opacity=0.25).encode(
-                    x=alt.X("Месяц:N", sort=list(savings_chart["Месяц"]), title=None), y=alt.Y("Накоплено:Q", title=None), tooltip=["Месяц", "Накоплено"],
-                ).properties(height=180),
-                width="stretch",
+                    x=alt.X("Месяц:N", sort=list(savings_chart["Месяц"]), title=None), y=alt.Y("Накоплено:Q", title=None, axis=AXIS), tooltip=["Месяц", "Накоплено"],
+                ).properties(height=180)
             )
 
-        st.markdown("**Операции**")
-        operation_labels = {"dep": "Взнос со стороны", "wd": "Снял", "p25": "Отложил %", "rest": "Остаток", "bonus": "Поощрение"}
+        st.markdown("#### Операции")
+        saving_list = st.container(key="list_savings")
         for entry in D["sav"][-15:][::-1]:
-            left, right = st.columns([6, 1])
-            label = operation_labels.get(entry.get("k"), entry.get("k", "Операция"))
+            label = operation_name(entry.get("k"))
             sign = "−" if entry.get("k") == "wd" else "+"
-            left.write(f"{short_day(str(entry.get('d', '')))} · {label} · **{sign}{money(entry.get('a', 0))}** {entry.get('n', '')}")
-            if right.button("✕", key=f"delete_saving_{entry['id']}"):
+            if record_line(saving_list, label, entry, sign, f"delete_saving_{entry['id']}"):
                 trash("sav", entry)
                 commit()
 
@@ -1854,12 +2220,12 @@ def run_ui():
     # ========================= История =========================
 
     if page == P_HIS:
-        filter_col1, filter_col2 = st.columns(2)
-        date_range = filter_col1.date_input("Период", (today.replace(day=1), today), key="history_period")
+        date_range = st.date_input("Период", (today.replace(day=1), today), key="history_period", format="DD.MM.YYYY")
         type_labels = {"Траты": "e", "Кешбеки": "cb", "Доп. доходы": "in"}
-        selected_types = filter_col2.multiselect("Тип", list(type_labels), default=list(type_labels), key="history_types")
-        selected_categories = st.multiselect("Категории", sorted(set(D["cats"]) | set(F["c"])), key="history_categories")
-        search_text = st.text_input("Поиск по комментарию", key="history_search")
+        with st.expander("Фильтры и поиск"):
+            search_text = st.text_input("Поиск по комментарию", key="history_search")
+            selected_categories = st.multiselect("Категории", sorted(set(D["cats"]) | set(F["c"])), key="history_categories", placeholder="Все")
+            selected_types = st.multiselect("Тип", list(type_labels), default=list(type_labels), key="history_types")
 
         history = F[F["t"].isin([type_labels[label] for label in selected_types])].copy()
         if isinstance(date_range, (tuple, list)) and len(date_range) == 2:
@@ -1881,7 +2247,7 @@ def run_ui():
         edited_history = st.data_editor(
             editable, hide_index=True, width="stretch", key=editor_key,
             column_config={
-                "d": st.column_config.DateColumn("Дата"),
+                "d": st.column_config.DateColumn("Дата", format="DD.MM.YY"),
                 "c": st.column_config.SelectboxColumn("Категория", options=sorted(set(D["cats"]) | set(F["c"]) | {"Кешбек", "Доп. доход"})),
                 "a": st.column_config.NumberColumn("Сумма", min_value=0.01),
                 "n": st.column_config.TextColumn("Комментарий"),
@@ -1936,12 +2302,13 @@ def run_ui():
 
     if page == P_GRP:
         groups_order = list(dict.fromkeys(D["cats"].values()))
-        st.info(
-            f"**Группа «{MANDATORY}»** — обязательные платежи (ипотека, связь, кварплата…). Они не входят в обычные траты и в прогнозах "
-            "считаются один раз в месяц, а регулярные платежи из этой группы вычитаются из остатка с 1-го числа. "
-            "Любую категорию можно сделать обязательной — выбери ей эту группу. Регулярность платежа сама по себе обязательной его не делает."
-        )
-        st.markdown("**Категории** — нажми на категорию, чтобы изменить")
+        with st.expander(f"Что значит группа «{MANDATORY}»"):
+            st.info(
+                f"**Группа «{MANDATORY}»** — обязательные платежи (ипотека, связь, кварплата…). Они не входят в обычные траты и в прогнозах "
+                "считаются один раз в месяц, а регулярные платежи из этой группы вычитаются из остатка с 1-го числа. "
+                "Любую категорию можно сделать обязательной — выбери ей эту группу. Регулярность платежа сама по себе обязательной его не делает."
+            )
+        st.markdown("#### Категории")
         editing = st.session_state.get("edit_cat")
         group_tiles = []
         for group in groups_order:
@@ -1951,13 +2318,13 @@ def run_ui():
                     key = f"grp_{cat_ids[category]}"
                     group_tiles.append((key, category))
                     st.button(f"{style_of(category)[0]} {category}", key=key, on_click=open_editor, args=(category,))
-        st.button("➕ Новая категория", key="new_category", on_click=open_editor, args=(None,))
+        st.button("Новая категория", key="new_category", on_click=open_editor, args=(None,))
         st.html(tile_css(group_tiles, editing if editing in D["cats"] else None))
 
         if editing == NEW_CATEGORY or editing in D["cats"]:
             is_new = editing == NEW_CATEGORY
-            with st.container(border=True):
-                st.markdown("**Новая категория**" if is_new else f"**Изменить: {style_of(editing)[0]} {editing}**")
+            with st.container(key="card_edit"):
+                st.markdown("#### Новая категория" if is_new else f"#### {style_of(editing)[0]} {editing}")
                 st.text_input("Название", key="edit_name")
                 st.selectbox("Группа", (groups_order or ["Прочее"]) + [NEW_GROUP], key="edit_group")
                 if st.session_state.get("edit_group") == NEW_GROUP:
@@ -2046,7 +2413,7 @@ def run_ui():
             else:
                 st.caption("Пока есть только группа «Обязательные».")
 
-        st.markdown("**Бюджеты по группам (в месяц)**")
+        st.markdown("#### Бюджеты по группам")
         st.caption("Лимит на группу в месяц; 0 — без лимита. На главной видно, сколько уже потрачено.")
         with st.form("budgets_form"):
             budget_values = {}
@@ -2057,7 +2424,7 @@ def run_ui():
                 log("budgets_saved", groups=len(D["bud"]))
                 commit()
 
-        st.markdown("**Регулярные платежи**")
+        st.markdown("#### Регулярные платежи")
         st.caption(
             "Платёж сам добавляется в расходы в свой день месяца. Если его категория в группе «Обязательные», он вычитается из остатка с 1-го числа. "
             "Платёж из другой группы остаётся обычной тратой."
@@ -2086,7 +2453,7 @@ def run_ui():
                         D["rec"] = [other for other in D["rec"] if other is not item]
                         log("recurring_saved", action="delete")
                         commit()
-        with st.expander("➕ Добавить регулярный платёж"):
+        with st.expander("Добавить регулярный платёж"):
             with st.form("rec_new_form"):
                 new_cat = st.selectbox("Категория", category_names, key="rec_new_c")
                 new_amount = st.number_input("Сумма, ₽", min_value=0.0, value=None, step=100.0, format="%g", placeholder="Например, 22147", key="rec_new_a")
@@ -2106,20 +2473,19 @@ def run_ui():
     # ========================= Ещё: настройки, корзина, копии, логи =========================
 
     if page == P_MORE:
-        st.markdown("**Настройки**")
+        st.markdown("#### Настройки")
         with st.form("settings_form"):
-            new_goal = st.number_input("Цель, ₽", min_value=1.0, value=float(cfg["goal"]), step=10000.0, key="set_goal")
-            new_income = st.number_input("Стандартный доход в месяц, ₽", min_value=0.0, value=float(cfg["income"]), step=1000.0, key="set_income")
+            new_goal = st.number_input("Цель, ₽", min_value=1.0, value=float(cfg["goal"]), step=10000.0, format="%.0f", key="set_goal")
+            new_income = st.number_input("Стандартный доход в месяц, ₽", min_value=0.0, value=float(cfg["income"]), step=1000.0, format="%.0f", key="set_income")
             new_pct = st.number_input("Откладывать, % дохода", min_value=0.0, max_value=100.0, value=float(cfg["pct"]), step=1.0, key="set_pct")
-            new_cap = st.number_input("Лимит трат в месяц, ₽", min_value=0.0, value=float(cfg["cap"]), step=1000.0, key="set_cap")
-            new_frm = st.date_input("Начало учёта остатков (месяц старта)", safe_date(cfg["frm"], today), key="set_frm")
+            new_cap = st.number_input("Лимит трат в месяц, ₽", min_value=0.0, value=float(cfg["cap"]), step=1000.0, format="%.0f", key="set_cap")
+            new_frm = st.date_input("Начало учёта остатков (месяц старта)", safe_date(cfg["frm"], today), key="set_frm", format="DD.MM.YYYY")
             if st.form_submit_button("Сохранить настройки", type="primary"):
                 cfg.update(goal=float(new_goal), income=float(new_income), pct=float(new_pct), cap=float(new_cap), frm=str(min(new_frm, today)))
                 log("settings_saved")
                 commit()
 
-        st.divider()
-        st.markdown("**🗑 Корзина**")
+        st.markdown("#### Корзина")
         if D["trash"]:
             if st.button("Вернуть всё удалённое", key="restore_all_trash"):
                 for item in D["trash"]:
@@ -2132,10 +2498,11 @@ def run_ui():
                 log("trash_restore_all")
                 commit()
             for item in D["trash"][-10:][::-1]:
-                left, right = st.columns([6, 1])
                 entry = item.get("e", {})
-                left.write(f"{entry.get('d', '')} · {entry.get('c') or entry.get('k', 'Запись')} · {money(entry.get('a', 0))} (удалено {item.get('ts', '')[:16]})")
-                if right.button("↩", key=f"restore_{item.get('k')}_{item.get('id')}"):
+                with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                    st.markdown(f"{entry.get('c') or operation_name(entry.get('k'))} · **{money(entry.get('a', 0))}**  \n:gray[:small[{short_day(str(entry.get('d', '')))}, удалено {short_day(item.get('ts', '')[:10])}]]", width="stretch")
+                    back = st.button("Вернуть", key=f"restore_{item.get('k')}_{item.get('id')}")
+                if back:
                     kind = item.get("k")
                     if kind in ("exp", "sav"):
                         D["trash"].remove(item)
@@ -2147,8 +2514,7 @@ def run_ui():
         else:
             st.caption("Корзина пуста.")
 
-        st.divider()
-        st.markdown("**♻️ Резервные копии**")
+        st.markdown("#### Резервные копии")
         st.caption("Резервная копия предыдущего состояния создаётся при каждом успешном сохранении.")
         try:
             backup_names = slist()
@@ -2200,7 +2566,7 @@ def run_ui():
             st.caption("Резервных копий пока нет.")
 
         refresh_col, download_col = st.columns(2)
-        if refresh_col.button("🔄 Обновить с Яндекс.Диска", key="refresh_remote"):
+        if refresh_col.button("Обновить с Яндекс.Диска", key="refresh_remote"):
             if st.session_state.get("unsaved"):
                 st.error("Есть несохранённые изменения — сначала нажми «Повторить сохранение» вверху, иначе они пропадут.")
             else:
@@ -2217,7 +2583,7 @@ def run_ui():
                 except Exception as error:
                     log("refresh_fail", error=str(error)[:200])
                     st.error(f"Не удалось обновить данные: {error}")
-        download_col.download_button("⬇️ Скачать полную копию", json.dumps(D, ensure_ascii=False, indent=2), "million-backup.json", mime="application/json", key="download_backup")
+        download_col.download_button("Скачать полную копию", json.dumps(D, ensure_ascii=False, indent=2), "million-backup.json", mime="application/json", key="download_backup")
 
         backup_file = st.file_uploader("Восстановить из файла копии (JSON)", type="json", key="json_backup_upload")
         if backup_file and st.button("Загрузить файл в приложение", key="import_json"):
@@ -2230,8 +2596,7 @@ def run_ui():
                 log("import_json_fail", error=str(error)[:200])
                 st.error(f"Не удалось импортировать JSON: {error}")
 
-        st.divider()
-        st.markdown("**Импорт из Excel** (лист «Расходы»)")
+        st.markdown("#### Импорт из Excel")
         excel_file = st.file_uploader("Файл .xlsx", type="xlsx", key="excel_import")
         if excel_file and st.button("Импортировать", key="import_excel"):
             try:
@@ -2267,8 +2632,7 @@ def run_ui():
                 log("import_excel_fail", error=str(error)[:200])
                 st.error(f"Не удалось импортировать Excel: {error}")
 
-        st.divider()
-        st.markdown("**🧾 Логи для улучшения приложения**")
+        st.markdown("#### Логи")
         st.caption("Действия, ошибки и время работы пишутся на Яндекс.Диск в папку «logs» (по файлу на каждый сеанс). Паролей, токенов и комментариев к тратам в логах нет.")
         session_events = st.session_state.get("log_all", [])
         log_col1, log_col2 = st.columns(2)
@@ -2277,7 +2641,7 @@ def run_ui():
                 st.success("Логи записаны на Яндекс.Диск.")
             else:
                 st.error("Не удалось записать логи (они остаются в сессии).")
-        log_col2.download_button("⬇️ Лог этого сеанса", json.dumps(session_events, ensure_ascii=False, indent=2), "session-log.json", mime="application/json", key="download_session_log")
+        log_col2.download_button("Лог этого сеанса", json.dumps(session_events, ensure_ascii=False, indent=2), "session-log.json", mime="application/json", key="download_session_log")
         st.caption(f"Событий в этом сеансе: {len(session_events)}")
         if st.button("Собрать все логи в один файл", key="collect_logs"):
             try:
@@ -2291,7 +2655,7 @@ def run_ui():
             except Exception as error:
                 st.error(f"Не удалось собрать логи: {error}")
         if st.session_state.get("all_logs_json"):
-            st.download_button(f"⬇️ Скачать все логи ({st.session_state.get('all_logs_count', 0)} сеансов)", st.session_state["all_logs_json"], "all-logs.json", mime="application/json", key="download_all_logs")
+            st.download_button(f"Скачать все логи ({st.session_state.get('all_logs_count', 0)} сеансов)", st.session_state["all_logs_json"], "all-logs.json", mime="application/json", key="download_all_logs")
 
 
 
