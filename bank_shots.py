@@ -3,6 +3,7 @@
 Только обработка картинок и текста, без интерфейса. Работает на Tesseract (packages.txt),
 наружу ничего не отправляет и на диск ничего не сохраняет (временные файлы удаляются сразу).
 """
+VERSION = "13.1"      # должна совпадать с APP_VERSION в app.py
 import datetime as dt
 import difflib
 import io
