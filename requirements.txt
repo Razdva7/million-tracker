@@ -1,7 +1,8 @@
-streamlit>=1.50
+streamlit==1.69.0
 pandas
 numpy
 pillow
 altair>=5
 openpyxl
 requests
+faster-whisper==1.2.1
