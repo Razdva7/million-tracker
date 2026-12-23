@@ -16,7 +16,7 @@ import pandas as pd
 import altair as alt
 import streamlit as st
 
-APP_VERSION = "11.0"
+APP_VERSION = "12.0"
 
 # ========================= Настройки интерфейса =========================
 
@@ -327,7 +327,7 @@ def default_data():
     return {
         "v": 2, "rev": 0, "cfg": {},
         "cats": {category: group for group, categories in G0.items() for category in categories},
-        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {},
+        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {},
     }
 
 
@@ -353,7 +353,7 @@ def migrate(data):
 
     defaults = {
         "cats": {category: group for group, categories in G0.items() for category in categories},
-        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rev": 0,
+        "bud": {}, "rec": [], "exp": [], "sav": [], "inc": {}, "trash": [], "style": {}, "rules": {}, "rev": 0,
     }
     for key, value in defaults.items():
         result.setdefault(key, value)
@@ -441,7 +441,7 @@ def merge(local_data, remote_data, base_data=None):
     if base_data is not None:
         out["trash"] = _merge_lists(get_base("trash"), local_data["trash"], remote_data["trash"])[-500:]
         out["rec"] = _merge_lists(get_base("rec"), local_data["rec"], remote_data["rec"])
-        for key in ("inc", "cats", "bud", "style", "cfg"):
+        for key in ("inc", "cats", "bud", "style", "rules", "cfg"):
             out[key] = _merge_dicts(get_base(key), local_data[key], remote_data[key])
     else:
         trash_by_id = {}
@@ -449,7 +449,7 @@ def merge(local_data, remote_data, base_data=None):
             if isinstance(item, dict) and "id" in item:
                 trash_by_id[str(item["id"])] = item
         out["trash"] = list(trash_by_id.values())[-500:]
-        for key in ("inc", "cats", "bud", "style", "cfg"):
+        for key in ("inc", "cats", "bud", "style", "rules", "cfg"):
             out[key] = {**remote_data[key], **local_data[key]}
         out["rec"] = local_data["rec"]
     out["rev"] = max(local_data.get("rev", 0), remote_data.get("rev", 0))
@@ -939,6 +939,9 @@ def move_category_records(old, new):
     for item in D["trash"]:
         if isinstance(item, dict) and item.get("e", {}).get("c") == old:
             item["e"]["c"] = new
+    for shop, category in list(D["rules"].items()):          # запомненные статьи для скринов банка
+        if category == old:
+            D["rules"][shop] = new
 
 
 def tile_css(items, selected=None):
@@ -967,6 +970,243 @@ def quick_expenses(limit=6):
     rows.sort(key=lambda row: (-row[0], -row[1].toordinal(), row[2]))      # частота, затем свежесть, затем название
     return [(category, amount) for _, _, category, amount in rows[:limit]]
 
+
+
+# ========================= Скрины банка =========================
+
+SHOT_SKIP = "🚫 Не добавлять"
+SHOT_INCOME = "Доп. доход"
+short_day = lambda day: f"{day[8:10]}.{day[5:7]}"
+
+
+def shots_sort():
+    """Раскладывает прочитанные строки по спискам; номер партии в ключах сбрасывает старые правки таблиц."""
+    import bank_shots
+    box = st.session_state["shots"]
+    owner = st.session_state.get("shots_owner", box["owner"]).strip()
+    box["owner"] = owner
+    box["rows"] = bank_shots.sort_rows(box["shots"], list(D["cats"]), {**D["rules"], **box["picked"]}, D["exp"], owner)
+    box["gen"] = st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
+
+
+def shots_read(files, shot_day):
+    import bank_shots
+    started, shots, totals, errors = time.time(), [], [], []
+    bar = st.progress(0.0, text="Читаю скрины…")
+    for index, file in enumerate(files):
+        bar.progress(index / len(files), text=f"Читаю скрин {index + 1} из {len(files)}…")
+        try:
+            rows, total = bank_shots.read_shot(file.getvalue(), shot_day)
+            if not rows:
+                errors.append(f"{file.name}: не нашёл ни одной операции.")
+            shots.append(rows)
+            totals.append(total)
+        except bank_shots.ShotError as error:
+            errors.append(f"{file.name}: {error}")
+        except Exception as error:
+            log("shot_error", error=f"{type(error).__name__}: {error}"[:200])
+            errors.append(f"{file.name}: не получилось прочитать.")
+    bar.empty()
+    flat = [row for shot in shots for row in shot]
+    st.session_state["shots"] = {"shots": shots, "totals": totals, "errors": errors, "picked": {}, "bid": uid(), "owner": cfg.get("own") or bank_shots.guess_owner(flat)}
+    st.session_state.pop("shots_owner", None)
+    shots_sort()
+    places = [row["place"] for row in st.session_state["shots"]["rows"]]
+    log("shots_read", files=len(files), rows=len(places), ask=places.count("ask"), skip=places.count("skip"),
+        unsure=sum(not row["sure"] for row in flat), errors=len(errors), ms=int((time.time() - started) * 1000))
+
+
+def shots_apply(items):
+    """Добавляет проверенные строки одной записью на диск и запоминает исправленные статьи."""
+    import bank_shots
+    box = st.session_state["shots"]
+    source, ids, fixed = {row["i"]: row for row in box["rows"]}, [], 0
+    for item in sorted(items, key=lambda value: value["d"]):
+        row, income = source[item["i"]], item["c"] == SHOT_INCOME
+        made = add("exp", via="shot", d=item["d"], c=item["c"], a=round(float(item["a"]), 2), n=item["n"], t="in" if income else "e")
+        ids.append(made["id"])
+        if not income and item["c"] != row["hint"]:
+            fixed += 1
+            if row["name"] and not bank_shots.is_transfer(row):
+                D["rules"][bank_shots.shop_key(row["name"])] = item["c"]
+    D["rules"].update(box["picked"])
+    if box["owner"]:
+        cfg["own"] = box["owner"]
+    log("shots_added", count=len(ids), fixed_category=fixed)
+    st.session_state["shots_done"] = {"ids": ids, "sum": sum(i["a"] for i in items if i["c"] != SHOT_INCOME), "days": sorted({i["d"] for i in items})}
+    st.session_state.pop("shots", None)
+    st.session_state["shots_gen"] = st.session_state.get("shots_gen", 0) + 1
+
+
+def shots_shop_apply():
+    """Одна статья сразу для всех операций магазина."""
+    shop, category = st.session_state.get("shots_shop"), st.session_state.get("shots_shop_cat")
+    if shop and category:
+        st.session_state["shots"]["picked"][shop] = category
+        st.session_state["shots_shop"] = st.session_state["shots_shop_cat"] = None
+        log("shots_shop_set", cat=category)
+        shots_sort()
+
+
+@st.fragment
+def shots_review():
+    """Проверка перед добавлением. Фрагмент: правки не перерисовывают всё приложение, поэтому на телефоне быстро."""
+    import bank_shots
+    box = st.session_state.get("shots")
+    if not box:
+        return
+    gen, bid, rows = box["gen"], box["bid"], box["rows"]
+    usage = E["c"].value_counts()
+    options = sorted(D["cats"], key=lambda c: (-int(usage.get(c, 0)), c)) + [SHOT_INCOME]
+    label = lambda c: c if c == SHOT_SKIP else f"💰 {c}" if c == SHOT_INCOME else f"{style_of(c)[0]} {c}"
+    for text in box["errors"]:
+        st.warning(text)
+    if not rows:
+        if st.button("Выбрать другие скрины", key="shots_reset_empty"):
+            st.session_state.pop("shots", None)
+            st.session_state["shots_gen"] = gen + 1
+            st.rerun()
+        return
+    st.text_input("Твоё имя в банке (переводы самому себе не считаются тратой)", value=box["owner"], key="shots_owner",
+                  on_change=shots_sort, placeholder="Например: Иван П.", help="Имя показано так, как его пишет банк в переводах. Если поменять, списки ниже соберутся заново.")
+
+    shops = {}
+    for row in rows:
+        if row["place"] != "skip" and row["sign"] == "-" and row["name"] and not bank_shots.is_transfer(row):
+            shops.setdefault(bank_shots.shop_key(row["name"]), []).append(row)
+    if shops:
+        with st.expander("🏪 Поменять статью сразу для всех операций магазина", expanded=not D["rules"]):
+            st.caption("Начни с этого: например, столовая → «Обед на работе». Запомню и в следующий раз подставлю само. Ручные правки в таблице ниже после этого сбросятся.")
+            order = sorted(shops, key=lambda key: (-len(shops[key]), key))
+            st.selectbox("Магазин", order, index=None, key="shots_shop", placeholder="Выбери магазин",
+                         format_func=lambda key: f"{shops[key][0]['name']} · {len(shops[key])} шт. · сейчас: {shops[key][0]['c'] or 'не выбрана'}")
+            st.selectbox("Новая статья", options[:-1], index=None, key="shots_shop_cat", placeholder="Выбери статью", format_func=label)
+            st.button("Применить ко всем", key="shots_shop_apply", on_click=shots_shop_apply)
+
+    chosen, problems = [], []
+    asked = [row for row in rows if row["place"] == "ask"]
+    if asked:
+        st.markdown(f"#### ❓ Реши сам · {len(asked)}")
+        for row in asked:
+            with st.container(border=True):
+                st.image(row["pic"], width="stretch")
+                st.caption(f"{short_day(row['d']) if row['d'] else 'дата не видна'} · {row['why']}")
+                day, amount = row["d"], row["amount"]
+                if day is None:
+                    value = st.date_input("Дата", value=None, key=f"shot_d_{bid}_{row['i']}", format="DD.MM.YYYY")
+                    day = str(value) if value else None
+                if amount is None or not row["sure"]:
+                    amount = st.number_input("Сумма, ₽", min_value=0.0, value=amount, step=1.0, format="%.2f", key=f"shot_a_{bid}_{row['i']}")
+                category = st.selectbox("Статья", [SHOT_SKIP] + options, index=options.index(row["c"]) + 1 if row["c"] in options else None, format_func=label,
+                                        placeholder="Выбери статью", key=f"shot_c_{bid}_{row['i']}")
+                comment = st.text_input("Комментарий", value=row["n"], key=f"shot_n_{bid}_{row['i']}")
+                if category == SHOT_SKIP:
+                    continue
+                title = row["name"] or "строка без названия"
+                if category is None:
+                    problems.append(f"«{title}» {money(amount or 0)}: выбери статью или «Не добавлять»")
+                elif not day:
+                    problems.append(f"«{title}» {money(amount or 0)}: укажи дату")
+                elif not amount:
+                    problems.append(f"«{title}»: укажи сумму")
+                else:
+                    chosen.append({"i": row["i"], "d": day, "a": float(amount), "c": category, "n": comment.strip()})
+
+    def table(place, ticked):
+        part = sorted((row for row in rows if row["place"] == place), key=lambda row: (row["d"] or "", -row["i"]), reverse=True)
+        frame = pd.DataFrame({"on": [ticked] * len(part), "n": [row["n"] for row in part], "a": [row["amount"] for row in part],
+                              "c": [row["c"] for row in part], "d": [safe_date(row["d"], None) for row in part], "why": [row["why"] for row in part]},
+                             index=[row["i"] for row in part])
+        config = {
+            "on": st.column_config.CheckboxColumn("✓", width=44), "n": st.column_config.TextColumn("Описание", width=112),
+            "a": st.column_config.NumberColumn("Сумма", min_value=0.01, format="%.2f", width=76), "c": st.column_config.SelectboxColumn("Статья", options=options, width=126),
+            "d": st.column_config.DateColumn("Дата", format="DD.MM.YY"), "why": st.column_config.TextColumn("Заметка", disabled=True),
+        }
+        edited = st.data_editor(frame, hide_index=True, width="stretch", key=f"shots_{place}_{gen}", column_config=config, num_rows="fixed")
+        for number, line in edited.iterrows():
+            if not line["on"]:
+                continue
+            title = line["n"] if isinstance(line["n"], str) and line["n"] else "строка без названия"
+            if not isinstance(line["c"], str) or pd.isna(line["d"]) or pd.isna(line["a"]):
+                problems.append(f"«{title}»: заполни статью, дату и сумму")
+                continue
+            chosen.append({"i": int(number), "d": str(pd.to_datetime(line["d"]).date()), "a": float(line["a"]), "c": line["c"],
+                           "n": line["n"].strip() if isinstance(line["n"], str) else ""})
+
+    ready = sum(row["place"] == "ready" for row in rows)
+    if ready:
+        st.markdown(f"#### ✅ Готово к добавлению · {ready}")
+        st.caption("Нажми на ячейку, чтобы поправить. Сними ✓, если строку добавлять не нужно. Исправленную статью запомню для этого магазина.")
+        table("ready", True)
+    skipped = sum(row["place"] == "skip" for row in rows)
+    if skipped:
+        with st.expander(f"🚫 Не добавляю · {skipped} (переводы себе, отклонённые, повторы)"):
+            st.caption("Если строка всё-таки нужна — поставь ✓ и выбери статью.")
+            table("skip", False)
+
+    for day, bank, mine in bank_shots.compare_totals(box["shots"], box["totals"]):
+        if abs(bank - mine) < 0.01:
+            st.caption(f"✔ {short_day(day)}: сумма строк сходится с итогом дня в банке, {bank:.2f} ₽.")
+        else:
+            st.warning(f"{short_day(day)}: банк показывает итог {bank:.2f} ₽, а на скрине набралось {mine:.2f} ₽. Либо не все операции попали на скрин, либо сумма прочитана неверно.")
+
+    spent = [item for item in chosen if item["c"] != SHOT_INCOME]
+    if chosen:
+        days = sorted({item["d"] for item in chosen})
+        st.markdown(f"**Будет добавлено: {len(chosen)}** · траты {money(sum(item['a'] for item in spent))} · {short_day(days[0])} — {short_day(days[-1])}")
+        with st.expander("По дням"):
+            by_day = pd.DataFrame(chosen).assign(e=lambda f: f["a"].where(f["c"] != SHOT_INCOME, 0)).groupby("d").agg(Записей=("a", "size"), Траты=("e", "sum"))
+            st.dataframe(by_day.rename_axis("Дата"), width="stretch")
+    with st.container(horizontal=True):
+        if st.button(f"Добавить · {len(chosen)}", type="primary", key="shots_submit", disabled=not chosen and not problems):
+            if problems:
+                log("validation_error", where="shots", count=len(problems))
+                st.session_state["shots_problems"] = True
+            else:
+                st.session_state["shots_commit"] = chosen
+                st.session_state.pop("shots_problems", None)
+                st.rerun()
+        if st.button("Отменить и выбрать другие", key="shots_reset"):
+            for name in ("shots", "shots_problems"):
+                st.session_state.pop(name, None)
+            st.session_state["shots_gen"] = gen + 1
+            st.rerun()
+    if problems and st.session_state.get("shots_problems"):
+        st.error("Осталось решить:\n\n" + "\n".join(f"- {text}" for text in problems[:12]) + (f"\n- …и ещё {len(problems) - 12}" if len(problems) > 12 else ""))
+
+
+def shots_page():
+    try:
+        import bank_shots
+        missing = bank_shots.ready()
+    except ImportError:
+        missing = "В репозитории нет файла bank_shots.py: положи его рядом с app.py."
+    if missing:
+        st.error(missing)
+        return
+    if st.session_state.get("shots_commit"):
+        shots_apply(st.session_state.pop("shots_commit"))
+        commit()
+    done = st.session_state.get("shots_done")
+    if done:
+        st.success(f"Добавлено записей: {len(done['ids'])}, траты {money(done['sum'])}, {short_day(done['days'][0])} — {short_day(done['days'][-1])}.")
+        if st.button("↩ Отменить всю эту загрузку", key="shots_undo"):
+            ids = set(done["ids"])
+            for entry in [e for e in D["exp"] if e["id"] in ids]:
+                trash("exp", entry)
+            log("shots_undo", count=len(ids))
+            st.session_state.pop("shots_done", None)
+            commit()
+    if "shots" in st.session_state:
+        shots_review()
+        return
+    st.caption("Сделай скрины истории операций в приложении банка (можно из разных банков и за несколько дней) и выбери их все сразу. Перед добавлением покажу список для проверки. Сами картинки нигде не сохраняются.")
+    files = st.file_uploader("Скрины", type=["png", "jpg", "jpeg", "jfif", "webp"], accept_multiple_files=True, key=f"shots_files_{st.session_state.get('shots_gen', 0)}")
+    shot_day = st.date_input("Когда сделаны скрины", today, key="shots_day", format="DD.MM.YYYY", help="Нужно, чтобы понять «Сегодня» и «Вчера» на скрине.")
+    if st.button("Прочитать", type="primary", key="shots_go", disabled=not files):
+        st.session_state.pop("shots_done", None)
+        shots_read(files, shot_day)
+        st.rerun()
 
 
 def run_ui():
@@ -1133,7 +1373,13 @@ def run_ui():
 
     # ========================= Внести =========================
 
+    add_mode = None
     if page == P_ADD:
+        add_mode = st.pills("Способ", ["✍️ Вручную", "📷 Со скринов банка"], default="✍️ Вручную", required=True, key="add_mode", label_visibility="collapsed")
+        if add_mode == "📷 Со скринов банка":
+            shots_page()
+
+    if page == P_ADD and add_mode != "📷 Со скринов банка":
         entry_kind = st.radio(
             "Что вносим",
             ["Трата", "Кешбек", "Доп. доход", "Доход месяца", KIND_DEP, "Поощрение", "Из накоплений"],
