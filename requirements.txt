@@ -1,6 +1,7 @@
 streamlit>=1.50
 pandas
+numpy
+pillow
 altair>=5
 openpyxl
 requests
- 
