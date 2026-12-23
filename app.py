@@ -20,7 +20,7 @@ import altair as alt
 import streamlit as st
 from streamlit import config as st_config
 
-APP_VERSION = "13.1"
+APP_VERSION = "13.3"
 
 # ========================= Настройки интерфейса =========================
 
@@ -102,6 +102,11 @@ STYLE = """
 [data-testid=stForm],[class*=st-key-card_],[class*=st-key-shotcard_]{border:0;background:CARD;border-radius:16px;padding:1rem}
 [class*=st-key-chart_]{background:CARD;border-radius:16px;padding:.9rem .7rem .3rem}
 [data-testid=stDataFrame],[data-testid=stDataFrameResizable]{border-radius:14px;overflow:hidden}
+[data-testid=stAudioInput]>div{background:CARD;border-radius:16px;border:0;min-height:5rem}
+[data-testid=stAudioInput] button{background:TINT!important;color:#fff!important;border-radius:50%!important;min-width:3.2rem;min-height:3.2rem;display:grid;place-items:center}
+[data-testid=stAudioInput] button *{color:#fff!important}
+[data-testid=stAudioInput] button svg,[data-testid=stAudioInput] button [data-testid=stIconMaterial]{width:1.6rem;height:1.6rem;font-size:1.6rem}
+[data-testid=stAudioInput] label button{all:unset}
 [data-testid=stAlertContainer]{border-radius:14px;border:0}
 [data-testid=stFileUploaderDropzone]{background:CARD;border-radius:16px;border:0}
 [data-testid=stNumberInputContainer] button{background:none}
@@ -1517,62 +1522,24 @@ def shots_finish():
             commit()
 
 
-VOICE_JS = """
-export default function ({ parentElement, setTriggerValue }) {
-  const button = parentElement.querySelector("button"), live = parentElement.querySelector(".live"), hint = parentElement.querySelector(".hint");
-  const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const HELP = " Нажми на поле ниже и надиктуй с клавиатуры: значок микрофона внизу клавиатуры.";
-  if (!Speech) { button.disabled = true; hint.textContent = "Этот браузер не умеет распознавать речь." + HELP; return; }
-  const WHY = {
-    "not-allowed": "Нет доступа к микрофону. На iPhone: Настройки → Приложения → Safari → Микрофон → Разрешить.",
-    "service-not-allowed": "Распознавание выключено. На iPhone включи Настройки → Основные → Клавиатура → Диктовка и открой сайт в Safari.",
-    "no-speech": "Ничего не услышал, попробуй ещё раз.", "audio-capture": "Микрофон занят или не найден.", "network": "Нет связи с сервисом распознавания.",
-  };
-  let ear = null, text = "", on = false, failed = false, guard = 0;
-  const finish = () => {
-    if (!on) return;
-    on = false; clearTimeout(guard); button.classList.remove("on"); button.setAttribute("aria-label", "Начать запись");
-    if (text) {
-      hint.textContent = "Разбираю…"; setTriggerValue("said", text);
-      setTimeout(() => { if (!on) { hint.textContent = "Нажми и говори"; live.textContent = ""; } }, 2500);
-    } else if (!failed) { hint.textContent = "Ничего не услышал." + HELP; }
-  };
-  const fail = (code) => {
-    if (code === "aborted" || (code === "no-speech" && text)) return;
-    failed = true; hint.textContent = (WHY[code] || "Не получилось записать (" + code + ").") + (code === "no-speech" ? "" : HELP); setTriggerValue("problem", code);
-  };
-  button.onclick = () => {
-    if (on) { hint.textContent = "Заканчиваю…"; try { ear.stop(); } catch (e) {} guard = setTimeout(finish, 1500); return; }   // Safari иногда не сообщает об окончании
-    ear = new Speech(); ear.lang = "ru-RU"; ear.continuous = true; ear.interimResults = true; text = ""; failed = false; live.textContent = "";
-    hint.textContent = "Говори. Нажми ещё раз, когда закончишь.";
-    ear.onresult = (event) => {
-      const parts = [];
-      for (let i = 0; i < event.results.length; i++) {
-        const piece = event.results[i][0].transcript.trim(), last = parts[parts.length - 1];
-        if (!piece) continue;
-        if (last && piece.toLowerCase().startsWith(last.toLowerCase())) parts[parts.length - 1] = piece; else parts.push(piece);
-      }
-      text = parts.join(", "); live.textContent = text;
-    };
-    ear.onerror = (event) => fail(event.error || "unknown");
-    ear.onend = finish;
-    on = true; button.classList.add("on"); button.setAttribute("aria-label", "Закончить запись");
-    try { ear.start(); } catch (error) { fail(error.name || "start"); finish(); }
-  };
-  return () => { on = false; clearTimeout(guard); if (ear) { ear.onend = null; try { ear.abort(); } catch (e) {} } };
-}
-"""
-VOICE_HTML = """<div class="mic"><button type="button" aria-label="Начать запись"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button><div class="hint">Нажми и говори</div><div class="live"></div></div>"""
-VOICE_CSS = """.mic{display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px 0;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
-button{width:76px;height:76px;border:0;border-radius:50%;background:#007aff;color:#fff;display:grid;place-items:center;cursor:pointer}
-button:disabled{background:#c7c7cc}button.on{background:#ff3b30;animation:beat 1.3s infinite}
-@keyframes beat{50%{box-shadow:0 0 0 14px rgba(255,59,48,.18)}}@media (prefers-reduced-motion:reduce){button.on{animation:none}}
-.hint{color:#8e8e93;font-size:15px;text-align:center}.live{font-size:17px;text-align:center;color:inherit}"""
+# «base» — лёгкая (≈0,3 ГБ памяти). Точнее, но тяжелее «small» (≈0,8 ГБ): включается строкой voice_model = "small" в Secrets.
+VOICE_MODEL = os.environ.get("WHISPER_MODEL") or str(sec("voice_model") or "base").strip()
 
 
 @st.cache_resource(show_spinner=False)
-def voice_mic():
-    return st.components.v2.component("voice_mic", html=VOICE_HTML, css=VOICE_CSS, js=VOICE_JS)
+def voice_model(name):
+    """Модель распознавания: загружается один раз при первом использовании голоса и остаётся в памяти сервера."""
+    return own_file("voice_input").load_model(name)
+
+
+def voice_hear(audio):
+    """Запись с микрофона → текст. Звук обрабатывается внутри приложения и нигде не сохраняется."""
+    voice_input = own_file("voice_input")
+    started = time.time()
+    words = list(D["cats"]) + [rule["t"] for rule in D["rules"].values() if isinstance(rule, dict) and rule.get("t")][:20]
+    text = voice_input.listen(voice_model(VOICE_MODEL), audio, words)
+    log("voice_heard", ms=int((time.time() - started) * 1000), kb=len(audio) // 1024, chars=len(text))
+    return text
 
 
 def voice_take(text):
@@ -1604,26 +1571,36 @@ def voice_typed():
 
 def voice_page():
     try:
-        own_file("bank_shots"), own_file("voice_input")
+        for name in ("bank_shots", "voice_input"):
+            own_file(name)
     except OldModule as error:
         st.error(str(error))
         return
     shots_finish()
-    try:
-        heard = voice_mic()(key="voice_mic", on_said_change=lambda: None, on_problem_change=lambda: None)
-        said = heard.said
-        if heard.problem:
-            log("voice_problem", code=str(heard.problem)[:60])
-    except Exception as error:                               # старый Streamlit без таких компонентов: остаётся поле ввода
-        log("voice_mic_error", error=str(error)[:120], streamlit=st.__version__)
+    number = st.session_state.get("voice_n", 0)
+    audio = st.audio_input("Нажми на микрофон, скажи и останови запись", sample_rate=16000, key=f"voice_audio_{number}")
+    if audio is not None:
         said = None
-        st.info(f"Кнопка микрофона не загрузилась (Streamlit {st.__version__}). Обнови requirements.txt на GitHub и нажми Reboot. Пока надиктуй в поле с клавиатуры телефона.")
-    if said:
-        voice_take(said)
+        try:
+            with st.spinner("Распознаю… Обычно несколько секунд, самый первый раз — до пары минут: загружается модель."):
+                said = voice_hear(audio.getvalue())
+        except Exception as error:
+            log("voice_error", error=f"{type(error).__name__}: {error}"[:200])
+            st.error("Не получилось распознать запись. Нажми на поле ниже и надиктуй с клавиатуры телефона: значок микрофона внизу клавиатуры. "
+                     f"Причина: {type(error).__name__}.")
+        if said is not None:
+            st.session_state["voice_n"] = number + 1         # новый ключ очищает запись, чтобы не распознать её второй раз
+            if said:
+                voice_take(said)
+            else:
+                st.session_state["voice_silent"] = True
+            st.rerun()
+    if st.session_state.pop("voice_silent", False):
+        st.warning("Ничего не услышал. Скажи чуть громче и ближе к телефону.")
     st.text_area("Или напиши", key="voice_text", placeholder="Вчера продукты тысяча двести, такси 300, сегодня кофе 80", height=80, label_visibility="collapsed")
     st.button("Разобрать", key="voice_go", on_click=voice_typed)
     if st.session_state.get("voice_said"):
-        st.caption(f"Услышал: «{st.session_state['voice_said']}»")
+        st.caption(f"Услышал: «{st.session_state['voice_said']}». Сверь суммы: распознавание иногда ошибается.")
     if st.session_state.get("voice_empty"):
         st.warning("Не нашёл суммы. Скажи, на что и сколько, например: «такси триста».")
     if "shots" in st.session_state:
@@ -1633,7 +1610,7 @@ def voice_page():
         return
     st.session_state.pop("voice_said", None)
     with st.expander("Как говорить"):
-        st.markdown("- «Вчера продукты тысяча двести, такси триста»\n- «Двадцатого декабря аптека 850»\n- «500 рублей на кафе в пятницу»\n- «Премия 5 тысяч», «кешбек 150»\n\nБез даты — значит сегодня. Перед сохранением всё можно поправить. Речь распознаёт сервис твоего браузера или телефона (Apple или Google), приложение получает только текст.")
+        st.markdown("- «Вчера продукты тысяча двести, такси триста»\n- «Двадцатого декабря аптека 850»\n- «500 рублей на кафе в пятницу»\n- «Премия 5 тысяч», «кешбек 150»\n\nБез даты — значит сегодня. Перед сохранением всё можно поправить. Запись распознаётся внутри приложения и нигде не сохраняется.")
     shots_memory()
 
 
