@@ -291,6 +291,12 @@ def parse_day(text, shot_day):
         return None
 
 
+def day_word(text):
+    """«Сегодня» → 0, «Вчера» → 1, «Позавчера» → 2, обычная дата → None."""
+    first = (norm(text).split(" ") or [""])[0]
+    return next((back for word, back in (("сегодня", 0), ("вчера", 1), ("позавчера", 2)) if difflib.SequenceMatcher(None, first, word).ratio() > 0.85), None)
+
+
 def _day_total(text):
     match = re.search(r"[-−–—]\s?(\d[\d ]*(?:[.,]\d{1,2})?)", text)
     return float(match[1].replace(" ", "").replace(",", ".")) if match else None
@@ -312,7 +318,7 @@ def _names(plain, items, column):
 
 
 def read_shot(blob, shot_day):
-    """Возвращает (строки, итоги дней). Строка: d, name, sub, note, amount, sign, status, sure."""
+    """Возвращает (строки, итоги дней). Строка: d (дата), rel (0 — «Сегодня», 1 — «Вчера»), name, sub, note, amount, sign, status, sure, pic."""
     image = _load(blob)
     rgb = np.asarray(image).astype(np.int16)
     plain = image.convert("L")
@@ -342,15 +348,15 @@ def read_shot(blob, shot_day):
     if items:
         _read_digits(gray, items)
 
-    days, totals = [], {}
+    days, totals = [], []
     for line in lines:
         if line["x"] < 0.12 * width:
             day = parse_day(line["t"], shot_day)
             if day and not any(abs(line["y"] - i["y"]) < 0.02 * width for i in items):
-                days.append((line["y"], day))
+                days.append((line["y"], day, day_word(line["t"])))
                 total = _day_total(line["t"])
                 if total:
-                    totals[str(day)] = total
+                    totals.append({"d": str(day), "rel": day_word(line["t"]), "sum": total})
 
     column = 0.165 * width                                   # левее — иконка магазина
     if items and sum(any(abs(w["y"] - i["y"]) < 0.02 * width and column <= w["x"] < i["x"] for w in words) for i in items) < len(items) / 2:
@@ -370,7 +376,7 @@ def read_shot(blob, shot_day):
         if not name and not item["part"]["sign"]:
             continue                                         # баланс, «Расходы за месяц» и т. п.
         end = items[index + 1]["y"] - 0.03 * width if index + 1 < len(items) else item["y"] + 0.2 * width
-        end = min([end] + [y - 0.02 * width for y, _ in days if y > item["y"]])
+        end = min([end] + [y - 0.02 * width for y, _, _ in days if y > item["y"]])
         note = []
         for line in lines:
             if item["y"] + 0.085 * width < line["y"] < end and line["y"] < (0.93 * height if tall else height):
@@ -380,12 +386,12 @@ def read_shot(blob, shot_day):
         red, green, blue = item["rgb"]
         failed = red - max(green, blue) > 60
         income = item["part"]["sign"] == "+" or (not item["part"]["sign"] and green - red > 40)
-        above = [day for y, day in days if y < item["y"]]
+        above = [(day, rel) for y, day, rel in days if y < item["y"]]
         box = (0, max(0, int(item["y"] - 0.045 * width)), width, min(height, int(item["y"] + 0.085 * width)))
         picture = io.BytesIO()
         cut = image.crop(box)
         cut.resize((828, max(1, round(cut.height * 828 / cut.width)))).save(picture, "JPEG", quality=80)
-        rows.append({"d": str(above[-1]) if above else None, "name": name, "sub": sub, "note": " ".join(note), "amount": item["amount"],
+        rows.append({"d": str(above[-1][0]) if above else None, "rel": above[-1][1] if above else None, "name": name, "sub": sub, "note": " ".join(note), "amount": item["amount"],
                      "sign": "+" if income else "-", "sure": item["sure"], "status": "failed" if failed else "pending" if item["icon"] else "", "pic": picture.getvalue()})
     return rows, totals
 
@@ -393,6 +399,7 @@ def read_shot(blob, shot_day):
 # ========================= Куда отнести строку =========================
 
 INCOME = "Доп. доход"
+CASHBACK = "Кешбек"
 # слово в названии магазина → статьи по порядку предпочтения; пустой список = всегда спрашивать
 BY_NAME = [
     (("busfor", "ржд", "rzd", "авиа", "аэрофлот", "aeroflot", "wildberries", "ozon", "озон", "авито", "маркет"), []),
@@ -402,9 +409,11 @@ BY_NAME = [
     (("кофе", "coffee", "cofe"), ["Кофе", "Кафе"]),
     (("жку", "жкх", "квартплат"), ["Кварплата", "Квартплата", "ЖКХ"]),
     (("мтс", "билайн", "мегафон", "теле2", "tele2", "ростелеком", "йота"), ["Связь"]),
-    (("fix price", "леруа", "лемана", "hoff"), ["Дом", "Продукты"]),
     (("красное белое", "бристоль", "винлаб"), ["Алкоголь", "Продукты"]),
 ]
+WEAK_NAMES = [(("fix price", "леруа", "лемана", "hoff"), ["Дом", "Продукты"])]      # похоже на правду, но лучше уточнить
+# рубрики банка, которым можно верить без уточнения; остальные (фастфуд, рестораны…) — только догадка
+SURE_BANK = {"супермаркеты", "продукты", "аптеки", "общественный транспорт", "такси", "коммунальные услуги", "жкх", "связь", "мобильная связь"}
 BY_BANK = {
     "супермаркеты": ["Продукты"], "продукты": ["Продукты"], "фастфуд": ["Кафе"], "рестораны и кафе": ["Кафе"], "кафе и рестораны": ["Кафе"],
     "аптеки": ["Здоровье"], "здоровье": ["Здоровье"], "медицина": ["Здоровье"], "общественный транспорт": ["Проезд на работу", "Транспорт"], "транспорт": ["Транспорт"],
@@ -426,6 +435,8 @@ def shop_key(name):
 
 
 def is_transfer(row):
+    if row.get("src") == "voice":
+        return False
     text = norm(row["sub"]) + " " + norm(row["name"])
     return "перевод" in text or "по номеру телефона" in text or bool(person_key(row["name"]))
 
@@ -443,22 +454,50 @@ def guess_owner(rows):
     return min((n for r in rows for n in (r["name"], r["sub"]) if person_key(n) == best[0][0]), key=len)
 
 
+def memory_key(row):
+    """Под каким именем запоминать ответ: магазин, «чел имя» для переводов людям, «+ …» для приходов; '' — запоминать нечего."""
+    person = person_of(row) if is_transfer(row) else ""
+    text = f"чел {person}" if person else "" if is_transfer(row) else shop_key(row["name"])
+    return ("+ " if row["sign"] == "+" and text else "") + text
+
+
+def find_rule(key, rules, name=""):
+    """Запомненный ответ {"c": статья, "n": комментарий}. Терпит обрезанные «…» названия и мелкие ошибки чтения."""
+    found = rules.get(key) if key else None
+    if found is None and len(key) >= 5 and not key.startswith(("чел ", "+ чел ")):
+        cut = str(name).rstrip().endswith(("...", "…"))
+        for other in rules:
+            if len(other) >= 5 and not other.startswith(("чел ", "+ чел ")) and re.sub(r"\D", "", other) == re.sub(r"\D", "", key) and (
+                    (cut and len(key) >= 8 and other.startswith(key)) or difflib.SequenceMatcher(None, key, other).ratio() >= 0.9):
+                found = rules[other]
+                break
+    return {"c": found} if isinstance(found, str) else found
+
+
 def suggest(row, cats, rules, history):
-    """Статья для строки или None. Порядок: твои прошлые исправления → история → название магазина → рубрика банка."""
-    key = shop_key(row["name"])
+    """(статья или None, уверенность, запомненный комментарий). Порядок: твои ответы → история → название → рубрика банка."""
+    key = memory_key(row)
+    rule = find_rule(key, rules, row["name"])
+    if rule and (rule.get("c") in cats or (row["sign"] == "+" and rule.get("c") == INCOME)):
+        return rule["c"], True, rule.get("n") or ""
+    if row.get("src") == "voice":                            # статью назвал сам человек
+        known = row["hint"] if row["hint"] in cats or row["hint"] in (INCOME, CASHBACK) else None
+        return known or history.get(key), bool(known or history.get(key) in cats), ""
+    if row["sign"] == "+":
+        return INCOME, False, ""
     if is_transfer(row):
-        return None                                          # переводы людям всегда решает человек
-    if rules.get(key) in cats:
-        return rules[key]
-    if len(key) >= 4 and key in history and history[key] in cats:
-        return history[key]
+        return None, False, ""
+    if len(key) >= 4 and history.get(key) in cats:
+        return history[key], True, ""
     first = lambda names: next((n for n in names if n in cats), None)
     plain = str(row["name"]).lower().replace("ё", "е")
-    for keys, names in BY_NAME:
-        if any(k in plain or norm(k) in key for k in keys):
-            return first(names)
+    for table, sure in ((BY_NAME, True), (WEAK_NAMES, False)):
+        for keys, names in table:
+            if any(k in plain or norm(k) in key for k in keys):
+                return first(names), sure and bool(first(names)), ""
     near = difflib.get_close_matches(norm(row["sub"]), BY_BANK, 1, 0.72)
-    return first(BY_BANK[near[0]]) if near else None
+    guess = first(BY_BANK[near[0]]) if near else None
+    return guess, bool(guess) and near[0] in SURE_BANK, ""
 
 
 def history_map(entries):
@@ -470,21 +509,115 @@ def history_map(entries):
     return {key: counter.most_common(1)[0][0] for key, counter in votes.items() if key}
 
 
-def _mark_overlaps(shots):
-    """Соседние скрины часто перекрываются при прокрутке: конец одного = начало другого."""
-    same = lambda a, b: norm(a["name"]) == norm(b["name"]) and a["amount"] == b["amount"] and a["sign"] == b["sign"] and (a["d"] == b["d"] or None in (a["d"], b["d"]))
-    for i, first in enumerate(shots):
-        for j, second in enumerate(shots):
-            if i == j or not first or not second:
+def _same(a, b):
+    """Одна и та же операция на разных скринах (дату сравниваем отдельно)."""
+    if a["amount"] is None or a["amount"] != b["amount"] or a["sign"] != b["sign"] or (a["status"] == "failed") != (b["status"] == "failed"):
+        return False
+    return difflib.SequenceMatcher(None, norm(a["name"]), norm(b["name"])).ratio() >= 0.8
+
+
+def _exact(row):
+    """Сумма с копейками почти уникальна: случайно не совпадёт."""
+    return row["amount"] is not None and abs(row["amount"] - round(row["amount"])) > 0.001
+
+
+def _fill_dates(shots):
+    """Строки до первой даты на скрине — всегда один день. Ищем тот же кусок списка на других скринах и берём дату оттуда."""
+    for _ in shots:
+        changed = False
+        for shot in shots:
+            blank = [row for row in shot if row["d"] is None]
+            if not blank:
                 continue
-            for size in range(min(len(first), len(second)), 0, -1):
-                if all(same(a, b) for a, b in zip(first[-size:], second[:size])):
-                    if size == len(first) == len(second) and j < i:
-                        break                                # одинаковые скрины: повтор помечаем один раз
-                    for original, copy in zip(first[-size:], second[:size]):
-                        if not original.get("repeat"):
-                            copy["repeat"] = "sure" if size > 1 or size == len(first) == len(second) else "maybe"
-                    break
+            below = next((row["d"] for row in shot if row["d"]), None)
+            votes = {}
+            for other in shots:
+                if other is shot:
+                    continue
+                for p in range(len(blank)):
+                    for q in range(len(other)):
+                        size, day, exact = 0, None, False
+                        while p + size < len(shot) and q + size < len(other):
+                            mine, theirs = shot[p + size], other[q + size]
+                            if theirs["d"] is None or not _same(mine, theirs) or (mine["d"] and mine["d"] != theirs["d"]):
+                                break
+                            if mine["d"] is None:
+                                if day not in (None, theirs["d"]):
+                                    break
+                                day, exact = theirs["d"], exact or _exact(mine)
+                            size += 1
+                        if day and (below is None or day > below):
+                            strong = size >= 3 or exact or (size >= 2 and size >= len(blank))
+                            votes[day] = max(votes.get(day, (False, 0)), (strong, size))
+            if not votes:
+                continue
+            top = max(votes.values())
+            winners = [day for day, vote in votes.items() if vote == top]
+            if len(winners) == 1:
+                for row in blank:
+                    row["d"], row["dated"] = winners[0], "sure" if top[0] else "maybe"
+                changed = True
+        if not changed:
+            break
+
+
+def _mark_repeats(shots):
+    """Повторы между скринами: внутри одного дня ищем совпадающие куски списка, сначала самые длинные."""
+    for number, second in enumerate(shots):
+        for first in shots[:number]:
+            for day in {row["d"] for row in second if row["d"]}:
+                one, two = [r for r in first if r["d"] == day], [r for r in second if r["d"] == day]
+                used_one, used_two = set(), set()
+                while True:
+                    best = (0, 0, 0)
+                    for p in range(len(one)):
+                        for q in range(len(two)):
+                            size = 0
+                            while p + size < len(one) and q + size < len(two) and p + size not in used_one and q + size not in used_two and _same(one[p + size], two[q + size]):
+                                size += 1
+                            best = max(best, (size, -p, -q))
+                    size, p, q = best[0], -best[1], -best[2]
+                    if not size:
+                        break
+                    for step in range(size):
+                        kept, copy = one[p + step], two[q + step]
+                        used_one.add(p + step)
+                        used_two.add(q + step)
+                        if not copy.get("repeat"):
+                            copy["repeat"] = "sure" if size >= 2 or _exact(copy) else "maybe"
+                        kept["sub"] = kept["sub"] or copy["sub"]           # рубрику могло закрыть меню на одном из скринов
+
+
+def guess_shot_day(shots, shot_day):
+    """Проверяет «Сегодня/Вчера» по другим скринам: те же операции или перевод себе, у которого вторая половина видна с точной датой."""
+    pairs = []
+    for shot in shots:
+        for row in shot:
+            if row.get("rel") is None or not row["amount"]:
+                continue
+            for other in shots:
+                for twin in other:
+                    if other is shot or twin.get("rel") is not None or not twin["d"] or twin["amount"] != row["amount"]:
+                        continue
+                    halves = twin["sign"] != row["sign"] and is_transfer(twin) and is_transfer(row)
+                    if halves or (_same(row, twin) and _exact(row)):
+                        pairs.append((dt.date.fromisoformat(twin["d"]) + dt.timedelta(days=row["rel"]), id(row)))
+    score = Counter(day for day, _ in set(pairs) if 0 <= (shot_day - day).days <= 14)
+    best = score.most_common(2)
+    if best and best[0][1] >= 2 and best[0][0] != shot_day and best[0][1] > score[shot_day] and (len(best) == 1 or best[0][1] > best[1][1]):
+        return best[0][0]
+    return shot_day
+
+
+def move_days(shots, totals, shot_day):
+    """Пересчитывает «Сегодня/Вчера» от другого дня."""
+    fix = lambda x: {**x, "d": str(shot_day - dt.timedelta(days=x["rel"]))} if x.get("rel") is not None else x
+    return [[fix(row) for row in shot] for shot in shots], [[fix(total) for total in part] for part in totals]
+
+
+def signature(row):
+    """Отпечаток операции: по нему узнаём строку, которую человек уже убирал."""
+    return f"{row['d']}|{norm(row['name'])}|{row['amount']}|{row['sign']}"
 
 
 def _regular_clash(row, entries, regular):
@@ -501,69 +634,108 @@ def _regular_clash(row, entries, regular):
     return ""
 
 
-def sort_rows(shots, cats, rules, entries, owner, regular=()):
-    """Раскладывает строки: ask — решает человек, ready — можно добавлять, skip — не добавлять. Возвращает общий список."""
+def sort_rows(shots, cats, rules, entries, owner, regular=(), edits=None, hidden=None, gone=(), back=(), okay=()):
+    """Раскладывает строки всех скринов. place: ask — вопрос по строке, shop — уточнить статью магазина или человека,
+    ready — всё понятно, skip — не добавлять, gone — убрал человек.
+    edits {i: {d, amount, c, n}} — ручные правки, gone/back/okay — номера строк: убрал / вернул / подтвердил."""
+    edits, hidden = edits or {}, dict(hidden or {})
     shots = [[dict(row) for row in shot] for shot in shots]
-    _mark_overlaps(shots)
     rows = [row for shot in shots for row in shot]
+    for number, row in enumerate(rows):
+        row["i"], change = number, edits.get(number, {})
+        if change.get("amount"):
+            row["amount"], row["sure"] = change["amount"], True
+    for shot in shots:                                       # дату вписали у одной строки → она верна для всего куска без даты
+        blank = [row for row in shot if row["d"] is None]
+        given = next((edits[row["i"]]["d"] for row in blank if edits.get(row["i"], {}).get("d")), None)
+        for row in blank:
+            row["d"], row["dated"] = given, "user" if given else None
+    _fill_dates(shots)
+    for row in rows:
+        row["d"] = edits.get(row["i"], {}).get("d") or row["d"]
+    _mark_repeats(shots)
     history, own = history_map(entries), person_key(owner) or norm(owner)
+    known = {}
+    for row in rows:
+        if row["sign"] == "-" and norm(row["sub"]) and not is_transfer(row):
+            known.setdefault(shop_key(row["name"]), suggest(row, cats, rules, history))
     to_self = Counter((r["d"], r["amount"]) for r in rows if r["sign"] == "+" and own and person_of(r) == own and not r.get("repeat"))
     left = {}
     for entry in entries:
         left.setdefault(str(entry.get("d")), []).append(entry)
-    left = {day: list(items) for day, items in left.items()}
-    known = {shop_key(r["name"]): suggest(r, cats, rules, history) for r in rows if r["sign"] == "-" and norm(r["sub"])}
-    for number, row in enumerate(rows):
-        row["i"] = number
-        row["c"] = suggest(row, cats, rules, history) if row["sign"] == "-" else None
-        if row["c"] is None and row["sign"] == "-" and not is_transfer(row) and not norm(row["sub"]):
-            row["c"] = known.get(shop_key(row["name"]))      # рубрика не видна, но этот же магазин понятен на другой строке
-        row["hint"] = row["c"]
-        why, place = [], "ready"
+    for row in rows:
+        change = edits.get(row["i"], {})
+        row["key"] = memory_key(row)
+        category, sure, comment = suggest(row, cats, rules, history)
+        if category is None and row["sign"] == "-" and not is_transfer(row) and not norm(row["sub"]):
+            category, sure, comment = known.get(shop_key(row["name"]), (None, False, ""))
+        row["c"] = change["c"] if change.get("c") in cats or change.get("c") in (INCOME, CASHBACK) else category
+        row["sure_c"] = sure or "c" in change
+        voice = row.get("src") == "voice"
+        row["n"] = change["n"] if "n" in change else comment or row["text"] if voice else comment or " · ".join(x for x in (row["name"], row["note"]) if x)
+
+        skip, kind, twin = "", "e" if row["sign"] == "-" else "in", None
         if row["status"] == "failed":
-            place, why = "skip", ["операция отклонена банком"]
+            skip = "операция отклонена банком"
         elif row.get("repeat") == "sure":
-            place, why = "skip", ["повтор с соседнего скрина"]
-        elif own and person_of(row) == own:
-            place, why = "skip", ["перевод между своими счетами"]
+            skip = "повтор с другого скрина"
+        elif not voice and hidden.get(signature(row), 0) > 0:
+            hidden[signature(row)] -= 1
+            skip = "ты уже убирал эту строку раньше"
+        elif own and not voice and person_of(row) == own:
+            skip = "перевод между своими счетами"
         elif row["sign"] == "-" and is_transfer(row) and not person_of(row) and to_self[(row["d"], row["amount"])] > 0:
-            place, why = "skip", ["перевод между своими счетами (есть приход на ту же сумму)"]
-        else:
-            kind = "e" if row["sign"] == "-" else "in"
-            twin = None
-            if row["amount"] is not None:
-                pool = [e for e in left.get(str(row["d"]), []) if e.get("t", "e") == kind]
-                twin = next((e for e in pool if abs(float(e["a"]) - row["amount"]) < 0.005), None) \
-                    or next((e for e in pool if row["c"] and e.get("c") == row["c"] and abs(float(e["a"]) - row["amount"]) < 1), None)
+            skip = "перевод между своими счетами (есть приход на ту же сумму)"
+        elif row["amount"] is not None:
+            pool = [e for e in left.get(str(row["d"]), []) if e.get("t", "e") == kind]
+            twin = next((e for e in pool if abs(float(e["a"]) - row["amount"]) < 0.005), None) \
+                or next((e for e in pool if row["c"] and e.get("c") == row["c"] and abs(float(e["a"]) - row["amount"]) < 1), None)
             if twin is not None:
                 left[str(row["d"])].remove(twin)             # одна запись закрывает одну строку: две поездки по 46 ₽ не потеряются
-                place, why = "skip", [f"похоже, уже внесено: {twin.get('c')} {float(twin['a']):g} ₽"]
-            else:
-                if row["d"] is None:
-                    why.append("нет даты на скрине")
-                if row["amount"] is None or not row["sure"]:
-                    why.append("проверь сумму")
-                if row["sign"] == "+":
-                    why.append("приход: доход или возврат?")
-                elif row["c"] is None:
-                    why.append("не понял, какая статья")
-                clash = _regular_clash(row, entries, regular) if row["sign"] == "-" and row["c"] else ""
-                if clash:
-                    why.append(clash)
-                if row.get("repeat") == "maybe":
-                    why.append("возможно, повтор с соседнего скрина")
-                place = "ask" if why else "ready"
-        if row["status"] == "pending" and place == "ready":
-            why.append("ещё в обработке, сумма может измениться")
-        row["place"], row["why"] = place, "; ".join(why)
-        row["n"] = " · ".join(x for x in (row["name"], row["note"]) if x)
+                if voice:                                    # продиктовал сам: молча не выбрасываем, а спрашиваем
+                    row["twin"] = True
+                else:
+                    skip = f"уже внесено: {twin.get('c')} {float(twin['a']):g} ₽"
+
+        must, doubt = [], []
+        if row["d"] is None:
+            must.append("нет даты на скрине")
+        if row["amount"] is None:
+            must.append("сумма не прочиталась")
+        elif not row["sure"]:
+            doubt.append("проверь сумму")
+        if row.get("dated") == "maybe":
+            doubt.append("дату взял с похожей строки другого скрина, проверь")
+        if row["sign"] == "+" and not row["sure_c"]:
+            doubt.append("приход: это доход или убрать?")
+        clash = _regular_clash(row, entries, regular) if row["sign"] == "-" and row["c"] else ""
+        if clash:
+            doubt.append(clash)
+        if row.get("twin"):
+            doubt.append("такая запись за этот день уже есть, добавить ещё одну?")
+        if row.get("repeat") == "maybe":
+            doubt.append("возможно, повтор с другого скрина")
+        why = must + ([] if row["i"] in okay else doubt)
+        if row["i"] in gone:
+            row["place"], why = "gone", ["ты убрал"]
+        elif skip and row["i"] not in back:
+            row["place"], why = "skip", [skip]
+        elif why:
+            row["place"] = "ask"
+        elif row["c"] is None or not row["sure_c"]:
+            row["place"], why = "shop", ["не понял, что это" if row["c"] is None else "статья — моя догадка"]
+        else:
+            row["place"] = "ready"
+        if row["status"] == "pending" and row["place"] == "ready":
+            why = ["в обработке банком"]
+        row["why"] = "; ".join(why)
     return rows
 
 
 def compare_totals(shots, totals):
     """Сверка с итогом дня, если банк его показывает: [(день, итог банка, сумма строк)]."""
     out = []
-    for shot, total in zip(shots, totals):
-        for day, value in total.items():
-            out.append((day, value, round(sum(r["amount"] or 0 for r in shot if r["d"] == day and r["sign"] == "-" and r["status"] != "failed"), 2)))
+    for shot, part in zip(shots, totals):
+        for total in part:
+            out.append((total["d"], total["sum"], round(sum(r["amount"] or 0 for r in shot if r["d"] == total["d"] and r["sign"] == "-" and r["status"] != "failed"), 2)))
     return out
