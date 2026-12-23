@@ -1,10 +1,13 @@
 """Разбор надиктованной фразы: «вчера продукты тысяча двести, такси 300» → записи с датой, суммой и статьёй.
 
-Только работа с текстом: ни микрофона, ни интерфейса, ни сети.
+Здесь же распознавание записи голоса моделью Whisper (без PyTorch). Интерфейса нет.
+Звук никуда не отправляется и не сохраняется; из сети один раз загружается только сама модель.
 """
-VERSION = "13.1"      # должна совпадать с APP_VERSION в app.py
+VERSION = "13.3"      # должна совпадать с APP_VERSION в app.py
 import datetime as dt
+import io
 import re
+import wave
 
 INCOME, CASHBACK = "Доп. доход", "Кешбек"
 MONTHS = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"]
@@ -38,6 +41,13 @@ WORDS = [
     (("ремонт", "мебел", "посуд", "хозтовар"), ["Дом"]), (("отпуск", "отел", "самолет"), ["Отпуск"]), (("наушник", "ноутбук", "техник", "гаджет"), ["Гаджеты и техника"]),
 ]
 IN_WORDS = ("зарплат", "преми", "аванс", "доход", "получил", "пришл", "пришел", "вернул", "возврат", "подработ", "продал")
+
+
+def fix_heard(text):
+    """Исправляет типовые ошибки распознавания речи: «позов вчера», «хешбек», «кольянный»."""
+    text = re.sub(r"\b[Пп]оз\w{0,2}[ -]вчера\b", "позавчера", text)
+    text = re.sub(r"\b[а-яё]{1,4}шб[еэ]к\w*", "кешбек", text, flags=re.I)
+    return re.sub(r"\bк[ао]ль?[яа]н+(\w*)", r"кальян\1", text, flags=re.I)
 
 
 def _tokens(text):
@@ -259,11 +269,52 @@ def parse(text, cats, today):
         category = CASHBACK if kind == "cb" else INCOME if kind == "in" else find_category(words, cats)
         plain = lambda value: re.sub(r"[^a-zа-я0-9]+", "", str(value).lower().replace("ё", "е"))
         same = category and (plain(name) == plain(category) or (len(name.split()) == 1 and plain(category).startswith(plain(name)[:4])))
-        out.append({"d": str(entry["d"]), "name": name[:1].upper() + name[1:], "amount": entry["amount"], "kind": kind, "c": category, "n": "" if same else name[:1].upper() + name[1:]})
+        # «тысяча двести двадцать четыре» модель иногда пишет как 1200.24: похоже на копейки, поэтому просим проверить
+        whole, cents = int(entry["amount"]), round(entry["amount"] * 100) % 100
+        sure = not (cents and whole >= 100 and whole % 100 == 0 and "коп" not in text.lower())
+        out.append({"sure": sure, "d": str(entry["d"]), "name": name[:1].upper() + name[1:], "amount": entry["amount"], "kind": kind, "c": category, "n": "" if same else name[:1].upper() + name[1:]})
     return out
 
 
 def to_rows(entries):
     """Записи → строки для общего экрана проверки (того же, что у скринов)."""
     return [{"d": e["d"], "rel": None, "name": e["name"], "sub": "", "note": "", "amount": e["amount"], "sign": "-" if e["kind"] == "e" else "+",
-             "sure": True, "status": "", "pic": None, "src": "voice", "hint": e["c"], "text": e["n"]} for e in entries]
+             "sure": e.get("sure", True), "status": "", "pic": None, "src": "voice", "hint": e["c"], "text": e["n"]} for e in entries]
+
+
+# ========================= Распознавание записи =========================
+
+def load_model(name):
+    """Модель Whisper в сжатом виде (int8): «base» занимает около 0,3 ГБ памяти, «small» — около 0,8."""
+    from faster_whisper import WhisperModel
+    return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=2)
+
+
+def read_wav(blob):
+    """WAV → моно 16 кГц. Читаем сами: встроенный читатель Whisper несовместим со свежей версией библиотеки PyAV."""
+    import numpy as np
+    with wave.open(io.BytesIO(blob)) as sound:
+        rate, width, channels = sound.getframerate(), sound.getsampwidth(), sound.getnchannels()
+        frames = sound.readframes(min(sound.getnframes(), rate * 90))      # длиннее полутора минут — отрезаем
+    if width not in (2, 4):
+        raise ValueError(f"Неподдерживаемый звук: {width * 8} бит")
+    data = np.frombuffer(frames, "<i2" if width == 2 else "<i4").astype("float32") / float(2 ** (8 * width - 1))
+    if channels > 1:
+        data = data[: len(data) // channels * channels].reshape(-1, channels).mean(axis=1)
+    if rate != 16000 and len(data):
+        data = np.interp(np.arange(0, len(data), rate / 16000), np.arange(len(data)), data)
+    peak = float(abs(data).max()) if len(data) else 0.0
+    if 0.01 < peak < 0.5:                                    # тихую запись делаем громче
+        data = data * (0.8 / peak)
+    return data.astype("float32")
+
+
+def listen(model, blob, words=(), beam=5):
+    """Запись → текст. words — статьи и магазины: с такой подсказкой модель реже ошибается в названиях."""
+    data = read_wav(blob)
+    if len(data) < 16000 * 0.3:
+        return ""
+    hint = "Расходы: " + ", ".join(str(word).lower() for word in list(words)[:45]) + ". Вчера такси 280 рублей, магнит 640, 17 декабря аптека 1430, кешбек 75."
+    parts, _ = model.transcribe(data, language="ru", beam_size=beam, best_of=1, temperature=0.0, vad_filter=True, initial_prompt=hint,
+                                condition_on_previous_text=False, without_timestamps=True)
+    return fix_heard(" ".join(part.text.strip() for part in parts).strip())
